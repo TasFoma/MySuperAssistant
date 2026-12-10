@@ -6,6 +6,33 @@
 
 namespace msa::core
 {
+namespace
+{
+[[nodiscard]] SportProgressKey progressKey(const SportWorkoutDraft& workout, const SportWorkoutItem& item,
+                                           const SportActualSet& actual)
+{
+    SportProgressKey key;
+    key.exerciseIdentifier = item.plan.exercise.identifier;
+    key.side = actual.side;
+    key.loadKind = static_cast<int>(actual.load.index());
+    key.conditions = item.plan.conditions;
+    if (!key.conditions.comparable)
+    {
+        key.unknownContext =
+            std::to_string(workout.identifier.size()) + ":" + workout.identifier + item.plan.identifier;
+    }
+    if (const auto* load = std::get_if<DumbbellLoad>(&actual.load))
+    {
+        key.dumbbellQuantity = load->quantity;
+    }
+    if (const auto* load = std::get_if<BodyweightLoad>(&actual.load))
+    {
+        key.bodyweightMode = load->extra ? 1 : (load->assistance ? 2 : 0);
+    }
+
+    return key;
+}
+} // namespace
 SportResult<std::vector<SportProgressSeries>> buildSportProgress(std::span<const SportWorkoutRecord> records)
 {
     std::map<SportProgressKey, std::vector<SportExerciseResult>> grouped;
@@ -38,34 +65,67 @@ SportResult<std::vector<SportProgressSeries>> buildSportProgress(std::span<const
                 {
                     return *error;
                 }
-                SportProgressKey key;
-                key.exerciseIdentifier = item.plan.exercise.identifier;
-                key.side = actual.side;
-                key.loadKind = static_cast<int>(actual.load.index());
-                key.conditions = item.plan.conditions;
-                if (!key.conditions.comparable)
-                {
-                    key.unknownContext =
-                        std::to_string(workout.identifier.size()) + ":" + workout.identifier + item.plan.identifier;
-                }
-                if (const auto* load = std::get_if<DumbbellLoad>(&actual.load))
-                {
-                    key.dumbbellQuantity = load->quantity;
-                }
-                if (const auto* load = std::get_if<BodyweightLoad>(&actual.load))
-                {
-                    key.bodyweightMode = load->extra ? 1 : (load->assistance ? 2 : 0);
-                }
-                grouped[key].push_back({workout.identifier, revision.identifier, workout.date, actual});
+                const auto key = progressKey(workout, item, actual);
+                grouped[key].push_back(
+                    {workout.identifier, revision.identifier, workout.date, actual, workout.timer.begin});
             }
         }
     }
     std::vector<SportProgressSeries> result;
     for (auto& [key, values] : grouped)
     {
-        std::ranges::stable_sort(values,
-                                 [](const auto& first, const auto& second) { return first.date < second.date; });
+        std::ranges::stable_sort(values, [](const auto& first, const auto& second)
+        {
+            if (first.date != second.date) return first.date < second.date;
+            if (first.started != second.started) return first.started < second.started;
+
+            return first.workoutIdentifier < second.workoutIdentifier;
+        });
         result.push_back({key, std::move(values)});
+    }
+
+    return result;
+}
+std::vector<SportExerciseResult> previousSportResults(std::span<const SportProgressSeries> series,
+                                                      const SportWorkoutDraft& workout, const SportWorkoutItem& item,
+                                                      const SportActualSet& actual)
+{
+    const auto key = progressKey(workout, item, actual);
+    if (!key.unknownContext.empty())
+    {
+        return {};
+    }
+    const auto found = std::ranges::find(series, key, &SportProgressSeries::key);
+    if (found == series.end())
+    {
+        return {};
+    }
+    const SportExerciseResult* latest{};
+    for (const auto& value : found->results)
+    {
+        if (value.workoutIdentifier == workout.identifier || value.date > workout.date ||
+            (value.date == workout.date && value.started > workout.timer.begin))
+        {
+            continue;
+        }
+        if (!latest || value.date > latest->date || (value.date == latest->date && value.started > latest->started) ||
+            (value.date == latest->date && value.started == latest->started &&
+             value.workoutIdentifier > latest->workoutIdentifier))
+        {
+            latest = &value;
+        }
+    }
+    if (!latest)
+    {
+        return {};
+    }
+    std::vector<SportExerciseResult> result;
+    for (const auto& value : found->results)
+    {
+        if (value.workoutIdentifier == latest->workoutIdentifier)
+        {
+            result.push_back(value);
+        }
     }
 
     return result;

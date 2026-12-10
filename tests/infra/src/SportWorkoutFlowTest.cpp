@@ -179,6 +179,8 @@ TEST(SportWorkoutFlowTest, OfflineWorkoutRestoresRawInputFinishesAndCorrectsCurr
     editor->beginCorrection();
     editor->setField("duration", "1200");
     editor->setField(QString::fromStdString(item.actual.front().identifier + "/reps"), "10");
+    EXPECT_FALSE(editor->preparePreview());
+    editor->recordSet(QString::fromStdString(item.plan.identifier), QString::fromStdString(item.actual.front().identifier));
     editor->finish();
     ASSERT_FALSE(editor->correcting()) << editor->status().toStdString();
     ASSERT_EQ(journal->savedHistory().size(), 1);
@@ -327,10 +329,12 @@ TEST(SportWorkoutFlowTest, ConcurrentResultCorrectionIsRejectedAndExplicitCancel
     const auto setKey =
         QString::fromStdString(editor->checkpoint().draft.items.front().actual.front().identifier + "/reps");
     editor->setField(setKey, "9");
+    editor->recordSet(QString::fromStdString(editor->checkpoint().draft.items.front().plan.identifier), setKey.section('/', 0, 0));
     editor->finish();
     auto* stale = second.journal()->workoutEditor();
     stale->beginCorrection();
     stale->setField(setKey, "10");
+    stale->recordSet(QString::fromStdString(stale->checkpoint().draft.items.front().plan.identifier), setKey.section('/', 0, 0));
     stale->finish();
     EXPECT_TRUE(stale->correcting());
     EXPECT_TRUE(stale->status().contains("уже изменён"));
@@ -444,6 +448,10 @@ TEST(SportWorkoutFlowTest, MobileWorkoutAndResultsRenderAndBackPreservesActiveDr
     view.resize(360, 844);
     view.show();
     settle();
+    auto* absenceToggle = findItem(view.contentItem(), "sportAbsencesToggle");
+    ASSERT_NE(absenceToggle, nullptr);
+    ASSERT_TRUE(QMetaObject::invokeMethod(absenceToggle, "clicked"));
+    settle();
     const auto fieldName = QString::fromStdString("sportField_" + manualGap + "/activeSeconds");
     QPointer<QQuickItem> manualInput = findItem(view.contentItem(), fieldName);
     ASSERT_NE(manualInput, nullptr);
@@ -461,6 +469,8 @@ TEST(SportWorkoutFlowTest, MobileWorkoutAndResultsRenderAndBackPreservesActiveDr
     EXPECT_EQ(findItem(view.contentItem(), fieldName), manualInput.data());
     EXPECT_TRUE(manualInput->hasActiveFocus());
     editor->resolveAbsence(QString::fromStdString(manualGap), "manual");
+    settle();
+    EXPECT_EQ(findItem(view.contentItem(), QString::fromStdString("sportAbsence_" + manualGap)), nullptr);
     for (const auto width : {320, 360, 412})
     {
         view.resize(width, 844);
@@ -528,8 +538,9 @@ TEST(SportWorkoutFlowTest, DesktopWorkoutRendersWithoutHorizontalOverflow)
         auto* quantity =
             findItem(view.contentItem(), QString::fromStdString("sportField_" + setIdentifier + "/quantity"));
         ASSERT_NE(mass, nullptr);
-        ASSERT_NE(quantity, nullptr);
-        EXPECT_TRUE(quantity->property("readOnly").toBool());
+        EXPECT_EQ(quantity, nullptr);
+        const auto row = desktop.sport()->journal()->workoutEditor()->items().front().toMap().value("sets").toList().front().toMap();
+        EXPECT_TRUE(row.value("plan").toString().contains("× 2"));
         EXPECT_NE(mass->property("inputMethodHints").toInt() & Qt::ImhFormattedNumbersOnly, 0);
     }
     EXPECT_TRUE(warnings.empty()) << warnings.join('\n').toStdString();
@@ -584,6 +595,7 @@ TEST(SportWorkoutFlowTest, HistoryAndCorrectionDoNotInterruptActiveWorkoutAndSur
     const auto set = result->checkpoint().draft.items.front().actual.front().identifier;
     EXPECT_EQ(result->checkpoint().editorText.at(set + "/reps"), "1,");
     result->setField(QString::fromStdString(set + "/reps"), "10");
+    result->recordSet(QString::fromStdString(result->checkpoint().draft.items.front().plan.identifier), QString::fromStdString(set));
     result->finish();
     ASSERT_FALSE(result->correcting()) << result->status().toStdString();
     EXPECT_TRUE(library.journal()->workoutEditor()->active());
@@ -883,4 +895,123 @@ TEST(SportWorkoutFlowTest, MvpProgramsHistoryProgressAndParallelCorrectionRender
         EXPECT_TRUE(active->active());
         EXPECT_TRUE(warnings.empty()) << warnings.join('\n').toStdString();
     }
+}
+
+TEST(SportWorkoutFlowTest, HistoryFiltersAndOverviewUseCurrentHeadsAndSkipIsNotZero)
+{
+    QTemporaryDir directory;
+    msa::ui::SportLibraryModel library;
+    msa::client::SportController controller{library, directory.filePath("sport.sqlite")};
+    controller.start();
+    auto* journal = library.journal();
+    const auto program = makeProgram(library);
+    journal->startWorkout(program, 0);
+    finishOneSet(*journal->workoutEditor(), 8);
+    ASSERT_EQ(journal->savedHistory().size(), 1);
+    auto latest = journal->savedHistory().front();
+    const auto today = QDate::currentDate();
+    latest.current.workout.date = std::chrono::year{today.year()} / today.month() / today.day();
+    auto older = latest;
+    older.current.identifier = "older-revision";
+    older.current.workout.identifier = "older-workout";
+    older.current.workout.programIdentifier = "other-program";
+    older.current.workout.timer.begin -= std::chrono::hours{24 * 40};
+    const auto olderDate = today.addMonths(-2);
+    older.current.workout.date = std::chrono::year{olderDate.year()} / olderDate.month() / olderDate.day();
+    older.current.workout.items.front().actual.front().repetitions = 10;
+    auto skipped = latest;
+    skipped.current.identifier = "skipped-revision";
+    skipped.current.workout.identifier = "skipped-workout";
+    skipped.current.entirelySkipped = true;
+    skipped.current.workout.items.front().actual.front().state = msa::core::SportSetState::Skipped;
+    skipped.current.workout.items.front().actual.front().repetitions.reset();
+    journal->applyHistory({older, latest, skipped});
+    ASSERT_EQ(journal->history().size(), 3);
+    EXPECT_TRUE(journal->history().front().toMap().value("monthStart").toBool());
+    EXPECT_FALSE(journal->history().front().toMap().value("month").toString().contains("LLLL"));
+    EXPECT_TRUE(journal->history().back().toMap().value("monthStart").toBool());
+    EXPECT_TRUE(journal->history().front().toMap().value("title").toString().contains(today.toString("dd.MM.yyyy")));
+    EXPECT_EQ(journal->overview().value("completedCount").toInt(), 1);
+    EXPECT_EQ(journal->overview().value("latestProgram").toMap().value("identifier").toString(), program);
+    journal->setHistoryProgram("other-program");
+    EXPECT_EQ(journal->history().size(), 1);
+    EXPECT_EQ(journal->overview().value("completedCount").toInt(), 1);
+    journal->showExerciseResults("missing-exercise");
+    EXPECT_TRUE(journal->history().empty());
+    EXPECT_TRUE(journal->progress().empty());
+    EXPECT_TRUE(journal->historyProgram().isEmpty());
+    journal->showExerciseResults("sport-03");
+    ASSERT_EQ(journal->progress().size(), 1);
+    const auto originalSeries = journal->progress().front().toMap();
+    const auto points = originalSeries.value("points").toList();
+    ASSERT_EQ(points.size(), 2);
+    EXPECT_EQ(points.front().toMap().value("repetitions").toInt(), 10);
+    EXPECT_EQ(points.back().toMap().value("repetitions").toInt(), 8);
+    EXPECT_FALSE(originalSeries.value("hasLoad").toBool());
+    EXPECT_NE(points.front().toMap().value("repetitionPosition"), points.back().toMap().value("repetitionPosition"));
+    latest.current.identifier = "corrected-current-head";
+    latest.current.workout.items.front().actual.front().repetitions = 12;
+    journal->applyHistory({older, latest, skipped});
+    EXPECT_EQ(journal->progress().front().toMap().value("identifier"), originalSeries.value("identifier"));
+    EXPECT_EQ(journal->progress().front().toMap().value("points").toList().back().toMap().value("repetitions").toInt(), 12);
+    journal->resetHistoryFilters();
+    EXPECT_EQ(journal->history().size(), 3);
+}
+TEST(SportWorkoutFlowTest, ProgressChartOpensSourceWhileActiveWorkoutKeepsItsInput)
+{
+    QTemporaryDir directory;
+    msa::ui::ClientModels client;
+    msa::ui::MobileState mobile{client};
+    auto* library = mobile.sport();
+    msa::client::SportController controller{*library, directory.filePath("sport.sqlite")};
+    controller.start();
+    mobile.navigate(msa::ui::MobileState::Page::Sport);
+    const auto program = makeProgram(*library);
+    auto* journal = library->journal();
+    journal->startWorkout(program, 0);
+    auto* active = journal->workoutEditor();
+    finishOneSet(*active, 8);
+    const auto sourceId = active->checkpoint().draft.identifier;
+    active->close();
+    journal->startWorkout(program, 0);
+    const auto activeId = active->checkpoint().draft.identifier;
+    active->setField("notes", "Активное занятие остаётся прежним");
+    active->close();
+    library->navigate("progress");
+    QQuickView view;
+    QStringList warnings;
+    QObject::connect(view.engine(), &QQmlEngine::warnings, &view,
+                     [&warnings](const QList<QQmlError>& errors)
+                     {
+                         for (const auto& error : errors)
+                         {
+                             warnings.append(error.toString());
+                         }
+                     });
+    view.setInitialProperties({{"client", QVariant::fromValue(&client)}, {"mobile", QVariant::fromValue(&mobile)}});
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setSource(QUrl{"qrc:/qt/qml/Msa/Ui/Mobile/MobileShell.qml"});
+    ASSERT_EQ(view.status(), QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    view.resize(360, 844);
+    view.show();
+    settle();
+    EXPECT_TRUE(frame(view, "sport-ux-mobile-progress-chart.png"));
+    auto* seriesFilter = findItem(view.contentItem(), "sportProgressSeriesFilter");
+    ASSERT_NE(seriesFilter, nullptr);
+    auto* options = seriesFilter->property("popup").value<QObject*>();
+    ASSERT_NE(options, nullptr);
+    ASSERT_TRUE(QMetaObject::invokeMethod(options, "open"));
+    settle();
+    EXPECT_TRUE(frame(view, "sport-ux-mobile-series-options.png"));
+    ASSERT_TRUE(QMetaObject::invokeMethod(options, "close"));
+    auto* point = findItem(view.contentItem(), "sportProgressPoint_0");
+    ASSERT_NE(point, nullptr);
+    EXPECT_TRUE(QMetaObject::invokeMethod(point, "clicked"));
+    EXPECT_TRUE(journal->resultEditor()->visible());
+    EXPECT_FALSE(journal->resultEditor()->editing());
+    EXPECT_EQ(journal->resultEditor()->checkpoint().draft.identifier, sourceId);
+    EXPECT_EQ(active->checkpoint().draft.identifier, activeId);
+    EXPECT_TRUE(active->active());
+    EXPECT_EQ(msa::ui::sportForm::text(active->checkpoint().editorText, "notes"), "Активное занятие остаётся прежним");
+    EXPECT_TRUE(warnings.empty()) << warnings.join('\n').toStdString();
 }

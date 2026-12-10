@@ -33,6 +33,7 @@ msa_apply_warnings(msa_ui_common)
 set(msaCommonQmlFiles
     UI/SportWorkoutPanel.qml
     UI/SportResultsPanel.qml
+    UI/SportSeriesChart.qml
     UI/SportFormField.qml
     UI/SportProgramPanel.qml
     UI/SportProgramsList.qml

@@ -17,7 +17,13 @@ class SportJournalModel final : public QObject
     Q_PROPERTY(QVariantList corrections READ corrections NOTIFY changed)
     Q_PROPERTY(msa::ui::SportWorkoutEditor* workoutEditor READ workoutEditor CONSTANT)
     Q_PROPERTY(QVariantList history READ history NOTIFY changed)
+    Q_PROPERTY(QVariantMap overview READ overview NOTIFY changed)
+    Q_PROPERTY(QString historyExercise READ historyExercise WRITE setHistoryExercise NOTIFY changed)
+    Q_PROPERTY(QString historyProgram READ historyProgram WRITE setHistoryProgram NOTIFY changed)
+    Q_PROPERTY(QVariantList historyPrograms READ historyPrograms NOTIFY changed)
     Q_PROPERTY(QVariantList progress READ progress NOTIFY changed)
+    Q_PROPERTY(
+        QString selectedProgressSeries READ selectedProgressSeries WRITE setSelectedProgressSeries NOTIFY changed)
     Q_PROPERTY(QVariantList progressExercises READ progressExercises NOTIFY changed)
     Q_PROPERTY(QString progressExercise READ progressExercise WRITE setProgressExercise NOTIFY changed)
     Q_PROPERTY(QString restrictions READ restrictions WRITE setRestrictions NOTIFY restrictionsChanged)
@@ -39,7 +45,20 @@ public:
     void applyCorrections(std::vector<core::SportCorrectionCheckpoint> values);
     [[nodiscard]] const std::vector<core::SportCorrectionCheckpoint>& savedCorrections() const;
     [[nodiscard]] QVariantList history() const;
+    /// @brief Сводка по текущим сохранённым результатам независимо от фильтров истории.
+    [[nodiscard]] QVariantMap overview() const;
+    [[nodiscard]] QString historyExercise() const;
+    void setHistoryExercise(const QString& identifier);
+    [[nodiscard]] QString historyProgram() const;
+    void setHistoryProgram(const QString& identifier);
+    [[nodiscard]] QVariantList historyPrograms() const;
+    /// @brief Выбирает упражнение для истории и прогресса без изменения занятия.
+    Q_INVOKABLE void showExerciseResults(const QString& identifier);
+    Q_INVOKABLE void resetHistoryFilters();
     [[nodiscard]] QVariantList progress() const;
+    /// @brief Сохраняет выбор сопоставимой серии при обновлении истории и возврате из источника.
+    [[nodiscard]] QString selectedProgressSeries() const;
+    void setSelectedProgressSeries(const QString& identifier);
     [[nodiscard]] QVariantList progressExercises() const;
     [[nodiscard]] QString progressExercise() const;
     void setProgressExercise(const QString& identifier);
@@ -50,6 +69,8 @@ public:
     void setRestrictions(const QString& text);
     Q_INVOKABLE void saveRestrictions();
     Q_INVOKABLE void openWorkout(const QString& identifier);
+    /// @brief Открывает прошлое из рабочего подхода с непосредственным возвратом к нему.
+    Q_INVOKABLE void openPreviousWorkout(const QString& identifier);
     [[nodiscard]] QVariantList programs() const;
     [[nodiscard]] QVariantList drafts() const;
     [[nodiscard]] QString errorText() const;
@@ -66,6 +87,7 @@ public:
     Q_INVOKABLE void startWorkout(const QString& identifier, int sessionIndex);
 signals:
     void changed();
+    void programSaved(QString identifier);
     void restrictionsChanged();
     void restrictionsRequested();
     void openWorkoutRequested(QString identifier);
@@ -89,5 +111,9 @@ private:
     std::vector<core::SportProgramCheckpoint> m_drafts{};
     QString m_error{};
     QString m_progressExercise{};
+    QString m_historyExercise{};
+    QString m_historyProgram{};
+    QString m_selectedProgressSeries{};
+    bool m_returnToWorkout{false};
 };
 } // namespace msa::ui

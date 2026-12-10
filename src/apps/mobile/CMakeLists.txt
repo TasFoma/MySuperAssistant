@@ -22,8 +22,19 @@ set_property(TARGET msa_mobile APPEND PROPERTY QT_QML_IMPORT_PATH
 msa_apply_warnings(msa_mobile)
 
 if(ANDROID)
+    option(MSA_ANDROID_TEST_PACKAGE "Build an isolated Android package for sport UX acceptance" OFF)
+    set(MSA_ANDROID_PACKAGE_ID "org.qtproject.example.msa_mobile")
+    set(MSA_ANDROID_APP_LABEL "msa_mobile")
+    if(MSA_ANDROID_TEST_PACKAGE)
+        set(MSA_ANDROID_PACKAGE_ID "org.mysuperassistant.sportux.qa")
+        set(MSA_ANDROID_APP_LABEL "MySuperAssistant Sport QA")
+    endif()
     configure_file(AndroidManifest.xml
-        "${CMAKE_CURRENT_BINARY_DIR}/android-package/AndroidManifest.xml" COPYONLY)
+        "${CMAKE_CURRENT_BINARY_DIR}/android-package/AndroidManifest.xml" @ONLY)
+    set_target_properties(msa_mobile PROPERTIES
+        QT_ANDROID_PACKAGE_NAME "${MSA_ANDROID_PACKAGE_ID}"
+        QT_ANDROID_APP_NAME "${MSA_ANDROID_APP_LABEL}"
+    )
     set_property(TARGET msa_mobile PROPERTY QT_ANDROID_PACKAGE_SOURCE_DIR
         "${CMAKE_CURRENT_BINARY_DIR}/android-package")
 endif()

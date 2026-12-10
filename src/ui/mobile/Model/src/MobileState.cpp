@@ -216,7 +216,7 @@ bool MobileState::goBack()
         }
         else
         {
-            result->close();
+            result->goBack();
         }
         return true;
     }
@@ -228,7 +228,7 @@ bool MobileState::goBack()
         }
         else
         {
-            m_sport.journal()->workoutEditor()->close();
+            m_sport.journal()->workoutEditor()->goBack();
         }
         return true;
     }

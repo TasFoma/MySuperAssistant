@@ -8,20 +8,24 @@ Item {
     required property var sport
     readonly property bool wide: width >= Theme.cardWidth * 2 + Theme.spaceLarge
     property bool filtersExpanded: false
+    property bool restrictionsExpanded: false
     readonly property var details: sport.selected
     readonly property string selectedIdentifier: details.identifier || ""
+    readonly property var storageEditor: sport.journal.resultEditor.visible ? sport.journal.resultEditor : sport.journal.workoutEditor
     onSelectedIdentifierChanged: Qt.callLater(function() {
         if (detailScroll.contentItem) detailScroll.contentItem.contentY = 0;
     })
     objectName: "sportLibraryPanel"
     SportWorkoutPanel {
         anchors.fill: parent
+        anchors.topMargin: storageIssue.visible ? storageIssue.implicitHeight + Theme.spaceSmall : 0
         sport: root.sport
         editor: root.sport.journal.resultEditor
         visible: root.sport.journal.resultEditor.visible && !root.sport.hasSelection
     }
     SportWorkoutPanel {
         anchors.fill: parent
+        anchors.topMargin: storageIssue.visible ? storageIssue.implicitHeight + Theme.spaceSmall : 0
         sport: root.sport
         visible: root.sport.journal.workoutEditor.visible && !root.sport.hasSelection
     }
@@ -30,15 +34,26 @@ Item {
         sport: root.sport
         visible: root.sport.journal.programEditor.active && !root.sport.hasSelection
     }
+    ErrorBanner {
+        id: storageIssue
+        objectName: "sportStorageIssue"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        visible: !root.sport.hasSelection && root.storageEditor.visible && root.storageEditor.hasStorageError
+        message: root.storageEditor.status
+        actionText: root.storageEditor.editing ? "Повторить запись" : ""
+        actionEnabled: root.storageEditor.editing
+        onActionRequested: root.storageEditor.retry()
+    }
     ColumnLayout {
         visible: (!root.sport.journal.programEditor.active && !root.sport.journal.workoutEditor.visible && !root.sport.journal.resultEditor.visible) || root.sport.hasSelection
         anchors.fill: parent
         spacing: Theme.spaceMedium
         SectionHeader {
             Layout.fillWidth: true
-            prominent: true
-            title: "Тренировки"
-            description: root.sport.summary
+            title: root.sport.hasSelection ? "Упражнение" : "Спорт"
+            description: "На этом устройстве · без синхронизации"
         }
         AppButton {
             visible: (root.sport.journal.programEditor.active || root.sport.journal.workoutEditor.visible || root.sport.journal.resultEditor.visible) && root.sport.hasSelection
@@ -46,7 +61,7 @@ Item {
             onClicked: root.sport.clearSelection()
         }
         AppButton {
-            visible: root.sport.journal.workoutEditor.active && !root.sport.journal.workoutEditor.visible && !root.sport.hasSelection
+            visible: root.sport.section !== "overview" && root.sport.journal.workoutEditor.active && !root.sport.journal.workoutEditor.visible && !root.sport.hasSelection
             Layout.fillWidth: true
             text: "Продолжить занятие"
             objectName: "sportResumeWorkout"
@@ -59,26 +74,39 @@ Item {
             actionEnabled: true
             onActionRequested: root.sport.migrationRequired ? root.sport.approveMigration() : root.sport.retry()
         }
-        Controls.ScrollView {
+        SectionHeader {
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.controlHeight + Theme.spaceSmall
-            contentWidth: sectionsRow.implicitWidth
-            contentHeight: Theme.controlHeight
-            clip: true
-            RowLayout {
-                id: sectionsRow
-                spacing: Theme.spaceSmall
+            visible: root.sport.journal.errorText.length > 0
+            description: root.sport.journal.errorText
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceTiny
                 Repeater {
                     model: root.sport.sections
                     AppButton {
                         required property var modelData
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
+                        leftPadding: Theme.spaceTiny
+                        rightPadding: Theme.spaceTiny
+                        font.pixelSize: root.wide ? Theme.fontBody : Theme.fontSmall
                         text: modelData.title
+                        contentItem: Text {
+                            text: parent.text
+                            font: parent.font
+                            color: !parent.enabled ? Theme.disabledText : parent.tone === "primary" ? Theme.accentText : Theme.text
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                        }
                         tone: root.sport.section === modelData.key ? "primary" : "secondary"
                         objectName: "sportSection_" + modelData.key
                         onClicked: root.sport.navigate(modelData.key)
                     }
                 }
-            }
         }
         Controls.ScrollView {
             id: overview
@@ -97,23 +125,63 @@ Item {
                         spacing: Theme.spaceMedium
                         SectionHeader {
                             Layout.fillWidth: true
-                            title: "Техника под рукой"
-                            description: "Проверенные текстовые карточки доступны без связи с сервером. Избранное и предпочтения сохраняются на устройстве."
+                            title: root.sport.journal.workoutEditor.active ? root.sport.journal.workoutEditor.title : "Ваше следующее занятие"
+                            description: root.sport.journal.workoutEditor.active ? root.sport.journal.workoutEditor.status : "Выберите занятие своей программы. Нагрузка остаётся вашим решением."
                         }
                         AppButton {
-                            text: "Открыть упражнения"
-                            objectName: "sportOpenExercises"
-                            onClicked: root.sport.openExercises()
+                            visible: root.sport.journal.workoutEditor.active
+                            Layout.fillWidth: true
+                            text: "Продолжить занятие"
+                            onClicked: root.sport.journal.workoutEditor.resume()
+                        }
+                        SectionHeader {
+                            Layout.fillWidth: true
+                            visible: !root.sport.journal.workoutEditor.active && !!root.sport.journal.overview.latestProgram.identifier
+                            title: root.sport.journal.overview.latestProgram.title || ""
+                        }
+                        Repeater {
+                            model: root.sport.journal.workoutEditor.active ? [] : (root.sport.journal.overview.latestProgram.sessions || [])
+                            AppButton {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: "Начать · " + modelData.title
+                                enabled: root.sport.storageReady
+                                onClicked: root.sport.journal.startWorkout(root.sport.journal.overview.latestProgram.identifier, modelData.index)
+                            }
+                        }
+                        AppButton {
+                            visible: !root.sport.journal.overview.latestProgram.identifier
+                            Layout.fillWidth: true
+                            text: "Выбрать состав P1 / P3"
+                            onClicked: root.sport.openPrograms()
+                        }
+                        AppButton {
+                            visible: !root.sport.journal.overview.latestProgram.identifier
+                            Layout.fillWidth: true
+                            text: "Создать программу"
+                            tone: "secondary"
+                            enabled: root.sport.storageReady
+                            onClicked: root.sport.journal.createProgram()
                         }
                     }
                 }
-                EmptyState {
+                SectionHeader {
                     Layout.fillWidth: true
-                    title: "Программа → занятие → результат"
-                    description: "Выберите собственную программу, запишите подходы и сохраните занятие на устройстве."
+                    title: "Выполнено занятий: " + root.sport.journal.overview.completedCount
+                    description: root.sport.journal.overview.periodLabel
+                }
+                AppButton {
+                    Layout.fillWidth: true
+                    visible: !!root.sport.journal.overview.latestWorkout.identifier
+                    text: "Последнее · " + (root.sport.journal.overview.latestWorkout.title || "")
+                    tone: "secondary"
+                    onClicked: root.sport.journal.openWorkout(root.sport.journal.overview.latestWorkout.identifier)
                 }
                 AppButton { text: "Мои программы"; Layout.fillWidth: true; onClicked: root.sport.openPrograms() }
+                AppButton { text: "Открыть упражнения"; objectName: "sportOpenExercises"; tone: "secondary"; Layout.fillWidth: true; onClicked: root.sport.openExercises() }
+                AppButton { text: "Ограничения и предпочтения"; tone: "secondary"; Layout.fillWidth: true; onClicked: root.restrictionsExpanded = !root.restrictionsExpanded }
                 SurfaceCard {
+                    visible: root.restrictionsExpanded
                     Layout.fillWidth: true
                     ColumnLayout {
                         anchors.fill: parent
@@ -321,6 +389,21 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: implicitHeight
                                 spacing: Theme.spaceSmall
+                                AppButton {
+                                    text: "Мои результаты"
+                                    tone: "secondary"
+                                    objectName: "sportExerciseResults"
+                                    onClicked: {
+                                        const identifier = root.selectedIdentifier;
+                                        root.sport.clearSelection();
+                                        root.sport.journal.programEditor.close();
+                                        root.sport.journal.workoutEditor.close();
+                                        root.sport.journal.resultEditor.close();
+                                        if (root.sport.journal.programEditor.active || root.sport.journal.workoutEditor.visible || root.sport.journal.resultEditor.visible) return;
+                                        root.sport.journal.showExerciseResults(identifier);
+                                        root.sport.navigate("history");
+                                    }
+                                }
                                 AppButton {
                                     text: root.details.favorite ? "В избранном" : "В избранное"
                                     enabled: root.sport.storageReady

@@ -40,6 +40,9 @@ SportController::SportController(ui::SportLibraryModel& model, QString databaseP
     connect(editor, &ui::SportProgramEditor::saveRequested, this, &SportController::onProgramSave);
     connect(editor, &ui::SportProgramEditor::sessionRequested, this,
             [this] { m_model.journal()->programEditor()->addSession(sportId()); });
+    connect(editor, &ui::SportProgramEditor::repeatSetRequested, this,
+            [this](const QString& item, const QString& source, bool otherSide)
+            { m_model.journal()->programEditor()->repeatSet(item, source, sportId(), otherSide); });
     connect(editor, &ui::SportProgramEditor::setRequested, this,
             [this](const QString& identifier) { m_model.journal()->programEditor()->addSet(identifier, sportId()); });
     connect(editor, &ui::SportProgramEditor::exerciseRequested, this, &SportController::onAddExercise);
@@ -340,6 +343,7 @@ void SportController::onProgramSave()
         try
         {
             refreshPrograms();
+            emit m_model.journal()->programSaved(QString::fromStdString(editor->checkpoint().program.identifier));
         }
         catch (const std::exception& error)
         {

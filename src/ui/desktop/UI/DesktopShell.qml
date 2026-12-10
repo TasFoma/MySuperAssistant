@@ -74,6 +74,7 @@ Rectangle {
                 spacing: Theme.spaceMedium
                 ConnectionBanner {
                     objectName: "desktopConnectionBanner"
+                    visible: root.desktop.page !== DesktopState.Workouts
                     Layout.fillWidth: true
                     statusText: root.client.statusText
                     online: root.client.online
@@ -82,6 +83,7 @@ Rectangle {
                     onReconnectRequested: root.client.reconnect()
                 }
                 ErrorBanner {
+                    visible: root.desktop.page !== DesktopState.Workouts && root.client.errorText.length > 0
                     Layout.fillWidth: true
                     message: root.client.errorText
                     actionText: "Закрыть"

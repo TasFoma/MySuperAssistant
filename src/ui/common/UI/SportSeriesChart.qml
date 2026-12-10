@@ -38,14 +38,29 @@ SurfaceCard {
             Controls.ScrollView {
                 id: chartScroll
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.sportChartHeight
+                Layout.preferredHeight: Theme.sportChartHeight + Theme.controlHeight * 2
                 clip: true
                 contentHeight: availableHeight
-                contentWidth: Math.max(availableWidth, root.series ? root.series.points.length * Theme.controlHeight : 0)
+                contentWidth: Math.max(availableWidth, root.series ? root.series.points.length * Theme.cardWidth / 2 : 0)
                 Item {
                     id: plot
                     width: chartScroll.contentWidth
-                    height: Theme.sportChartHeight
+                    height: Theme.sportChartHeight + Theme.controlHeight * 2
+                    Repeater {
+                        model: root.series ? root.series.points : []
+                        Controls.Label {
+                            required property var modelData
+                            required property int index
+                            width: plot.width / root.series.points.length
+                            x: index * width
+                            y: Theme.sportChartHeight
+                            text: "Подход " + modelData.setNumber + "\n" + modelData.pair + "\n" + modelData.session
+                            wrapMode: Text.Wrap
+                            color: Theme.secondaryText
+                            font.pixelSize: Theme.fontSmall
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
                     Rectangle { width: parent.width; height: Theme.borderWidth; color: Theme.border; anchors.bottom: parent.bottom }
                     Repeater {
                         model: root.series ? root.series.points : []
@@ -58,7 +73,7 @@ SurfaceCard {
                             width: Theme.controlHeight
                             height: Theme.controlHeight
                             x: (index + 0.5) * plot.width / root.series.points.length - width / 2
-                            y: Theme.spaceSmall + (1 - (root.loadMetric ? modelData.loadPosition : modelData.repetitionPosition)) * (plot.height - height - 2 * Theme.spaceSmall)
+                            y: Theme.spaceSmall + (1 - (root.loadMetric ? modelData.loadPosition : modelData.repetitionPosition)) * (Theme.sportChartHeight - height - 2 * Theme.spaceSmall)
                             Accessible.name: modelData.text + ". Открыть исходное занятие"
                             Controls.ToolTip.visible: root.visible && (hovered || activeFocus)
                             Controls.ToolTip.text: modelData.text

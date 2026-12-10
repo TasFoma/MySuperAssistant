@@ -38,7 +38,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.minimumHeight: implicitHeight
             Layout.maximumHeight: implicitHeight
-            visible: !root.keyboardVisible
+            visible: !root.keyboardVisible && root.mobile.page !== MobileState.Sport
             statusText: root.client.statusText
             online: root.client.online
             reconnectAvailable: root.client.reconnectAvailable
@@ -46,6 +46,7 @@ Rectangle {
             onReconnectRequested: root.client.reconnect()
         }
         ErrorBanner {
+            visible: root.mobile.page !== MobileState.Sport && root.client.errorText.length > 0
             Layout.fillWidth: true
             message: root.client.errorText
             actionText: "Закрыть"
@@ -87,7 +88,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.minimumHeight: Theme.bottomNavigationHeight
             Layout.maximumHeight: Theme.bottomNavigationHeight
-            visible: !root.keyboardVisible
+            visible: !root.keyboardVisible && root.mobile.page !== MobileState.Sport
             sections: root.mobile.sections
             selectedSection: root.mobile.page
             onNavigationRequested: function (section) {

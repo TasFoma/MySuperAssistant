@@ -6,36 +6,71 @@ Controls.ScrollView {
     id: root
     required property var sport
     property bool progress: false
+    readonly property string seriesIdentifier: sport.journal.selectedProgressSeries
+    readonly property var series: {
+        const options = sport.journal.progress;
+        for (let index = 0; index < options.length; ++index) {
+            if (options[index].identifier === seriesIdentifier) return options[index];
+        }
+        return options.length ? options[0] : null;
+    }
     contentWidth: availableWidth
     clip: true
+    objectName: "sportResultsScroll"
     ColumnLayout {
         width: root.availableWidth
         spacing: Theme.spaceMedium
         SectionHeader {
             Layout.fillWidth: true
-            title: root.progress ? "Динамика по упражнениям" : "Сохранённые занятия"
+            title: root.progress ? "Мой прогресс" : "История занятий"
             description: root.sport.journal.errorText
         }
         SportFilterBox {
             Layout.fillWidth: true
-            visible: root.progress
             model: root.sport.journal.progressExercises
             textRole: "label"
             valueRole: "value"
             currentIndex: {
-                for (var index = 0; index < root.sport.journal.progressExercises.length; ++index)
-                    if (root.sport.journal.progressExercises[index].value === root.sport.journal.progressExercise) return index;
+                const selected = root.progress ? root.sport.journal.progressExercise : root.sport.journal.historyExercise;
+                for (let index = 0; index < model.length; ++index) {
+                    if (model[index].value === selected) return index;
+                }
                 return -1;
             }
-            Accessible.name: "Упражнение для просмотра динамики"
-            onActivated: root.sport.journal.progressExercise = currentValue
+            objectName: "sportResultsExerciseFilter"
+            Accessible.name: "Упражнение для просмотра результатов"
+            onActivated: {
+                if (root.progress) root.sport.journal.progressExercise = currentValue;
+                else root.sport.journal.historyExercise = currentValue;
+            }
+        }
+        SportFilterBox {
+            visible: !root.progress
+            Layout.fillWidth: true
+            model: root.sport.journal.historyPrograms
+            textRole: "label"
+            valueRole: "value"
+            currentIndex: {
+                for (let index = 0; index < model.length; ++index) {
+                    if (model[index].value === root.sport.journal.historyProgram) return index;
+                }
+                return -1;
+            }
+            Accessible.name: "Программа для просмотра истории"
+            onActivated: root.sport.journal.historyProgram = currentValue
+        }
+        AppButton {
+            visible: !root.progress && (root.sport.journal.historyExercise.length > 0 || root.sport.journal.historyProgram.length > 0)
+            text: "Сбросить фильтры"
+            tone: "secondary"
+            onClicked: root.sport.journal.resetHistoryFilters()
         }
         Repeater {
-            model: root.sport.journal.corrections
+            model: root.progress ? [] : root.sport.journal.corrections
             AppButton {
                 required property var modelData
                 Layout.fillWidth: true
-                text: "Продолжить исправление: " + modelData.title
+                text: "Черновик исправления: " + modelData.title
                 tone: "secondary"
                 onClicked: root.sport.journal.openWorkout(modelData.identifier)
             }
@@ -43,43 +78,93 @@ Controls.ScrollView {
         EmptyState {
             Layout.fillWidth: true
             visible: root.progress ? root.sport.journal.progress.length === 0 : root.sport.journal.history.length === 0
-            title: root.progress ? "Пока нет выполненных подходов" : "Пока нет сохранённых занятий"
-            description: root.progress ? "Пропуски не учитываются как выполнение. Разные варианты и условия показываются отдельно." : "Завершённое занятие доступно здесь без подключения к серверу."
+            title: root.progress ? "Пока нет выполненных подходов" : "Нет занятий по выбранным условиям"
+            description: root.progress ? "Пропуски не становятся нулём. Разные стороны, варианты и условия образуют отдельные серии." : "Сбросьте фильтры или сохраните первое занятие. История доступна без сервера."
         }
         Repeater {
             model: root.progress ? [] : root.sport.journal.history
-            SurfaceCard {
-                id: workoutCard
+            ColumnLayout {
+                id: workoutRow
                 required property var modelData
                 Layout.fillWidth: true
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: Theme.spaceSmall
-                    SectionHeader { Layout.fillWidth: true; title: workoutCard.modelData.title; description: workoutCard.modelData.status }
-                    AppButton { text: "Состав и результаты"; tone: "secondary"; onClicked: root.sport.journal.openWorkout(workoutCard.modelData.identifier) }
+                spacing: Theme.spaceSmall
+                SectionHeader {
+                    visible: workoutRow.modelData.monthStart
+                    Layout.fillWidth: true
+                    title: workoutRow.modelData.month
+                }
+                SurfaceCard {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: Theme.spaceSmall
+                        SectionHeader { Layout.fillWidth: true; title: workoutRow.modelData.title; description: workoutRow.modelData.status }
+                        AppButton { text: "Открыть результат"; tone: "secondary"; onClicked: root.sport.journal.openWorkout(workoutRow.modelData.identifier) }
+                    }
                 }
             }
         }
+        SportFilterBox {
+            visible: root.progress && root.sport.journal.progress.length > 0
+            Layout.fillWidth: true
+            model: root.sport.journal.progress
+            textRole: "label"
+            valueRole: "identifier"
+            currentIndex: {
+                for (let index = 0; index < model.length; ++index) {
+                    if (root.series && model[index].identifier === root.series.identifier) return index;
+                }
+                return -1;
+            }
+            objectName: "sportProgressSeriesFilter"
+            Accessible.name: "Сопоставимая серия: сторона и условия"
+            onActivated: root.sport.journal.selectedProgressSeries = currentValue
+        }
+        SectionHeader {
+            visible: root.progress && root.series !== null
+            Layout.fillWidth: true
+            title: root.series ? root.series.title : ""
+            description: root.series ? root.series.conditions : ""
+        }
+        SportSeriesChart {
+            visible: root.progress && root.series !== null
+            Layout.fillWidth: true
+            series: root.series
+            journal: root.sport.journal
+        }
+        SportSeriesChart {
+            visible: root.progress && root.series !== null && root.series.hasLoad
+            Layout.fillWidth: true
+            series: root.series
+            journal: root.sport.journal
+            loadMetric: true
+        }
+        SectionHeader {
+            visible: root.progress && root.series !== null
+            Layout.fillWidth: true
+            title: "Все исходные подходы"
+            description: "Точки идут по порядку дат, без выбора лучшего результата. Откройте подход, чтобы посмотреть исходное занятие."
+        }
         Repeater {
-            model: root.progress ? root.sport.journal.progress : []
-            SurfaceCard {
-                id: seriesCard
+            model: root.progress && root.series ? root.series.points : []
+            ColumnLayout {
+                id: resultPoint
                 required property var modelData
                 Layout.fillWidth: true
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: Theme.spaceSmall
-                    SectionHeader { Layout.fillWidth: true; title: seriesCard.modelData.title; description: seriesCard.modelData.conditions }
-                    Repeater {
-                        model: seriesCard.modelData.points
-                        AppButton {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            text: modelData.text
-                            tone: "secondary"
-                            onClicked: root.sport.journal.openWorkout(modelData.workoutId)
-                        }
-                    }
+                SectionHeader { Layout.fillWidth: true; visible: resultPoint.modelData.sessionStart; title: resultPoint.modelData.session }
+                Text {
+                    Layout.fillWidth: true
+                    text: resultPoint.modelData.text
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                }
+                AppButton {
+                    text: "Открыть занятие"
+                    tone: "secondary"
+                    onClicked: root.sport.journal.openWorkout(resultPoint.modelData.workoutId)
                 }
             }
         }

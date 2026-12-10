@@ -25,10 +25,11 @@ QtObject {
     readonly property color success: "#56bda2"
     readonly property color warning: "#ead09b"
     readonly property string fontFamily: Qt.application.font.family
-    readonly property int fontSmall: 12
-    readonly property int fontBody: 15
-    readonly property int fontTitle: 20
-    readonly property int fontHeading: 26
+    property real textScale: 1.0
+    readonly property int fontSmall: Math.round(12 * textScale)
+    readonly property int fontBody: Math.round(15 * textScale)
+    readonly property int fontTitle: Math.round(20 * textScale)
+    readonly property int fontHeading: Math.round(26 * textScale)
     readonly property int fontWeightStrong: Font.DemiBold
     readonly property int spaceTiny: 4
     readonly property int spaceSmall: 8
@@ -65,6 +66,9 @@ QtObject {
     readonly property int mobileWidth: 390
     readonly property int mobileHeight: 844
     readonly property int mobileMinimumWidth: 320
+    readonly property int sportChartHeight: 200
+    readonly property int sportChartPointSize: 12
+    readonly property int sportChartAxisWidth: 48
     readonly property int calendarColumns: 7
 }
 

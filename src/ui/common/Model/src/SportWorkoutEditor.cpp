@@ -13,7 +13,13 @@ namespace
 {
     return QDate{static_cast<int>(value.year()), static_cast<int>(static_cast<unsigned>(value.month())),
                  static_cast<int>(static_cast<unsigned>(value.day()))}
-        .toString(Qt::ISODate);
+        .toString("dd.MM.yyyy");
+}
+[[nodiscard]] QDate parseDate(const QString& value)
+{
+    const auto local = QDate::fromString(value, "dd.MM.yyyy");
+
+    return local.isValid() ? local : QDate::fromString(value, Qt::ISODate);
 }
 [[nodiscard]] QString duration(core::SportDuration value)
 {
@@ -72,9 +78,32 @@ namespace
     }
     return result;
 }
+[[nodiscard]] core::SportLoad enteredLoad(const core::SportActualSet& actual)
+{
+    auto result = actual.load;
+    if (actual.state == core::SportSetState::Performed)
+    {
+        return result;
+    }
+    // В исходном снимке нагрузка плана нужна для режима/инвентаря, но не считается введённым фактом.
+    if (auto* dumbbells = std::get_if<core::DumbbellLoad>(&result))
+    {
+        dumbbells->mass.reset();
+    }
+    else if (auto* barbell = std::get_if<core::BarbellLoad>(&result))
+    {
+        barbell->mass.reset();
+    }
+    else
+    {
+        result = core::BodyweightLoad{};
+    }
+
+    return result;
+}
 [[nodiscard]] core::SportActualSet readActual(const core::SportActualSet& actual, const sportForm::Text& text)
 {
-    core::SportPlannedSet base{actual.identifier, actual.repetitions.value_or(0), actual.load, actual.side};
+    core::SportPlannedSet base{actual.identifier, actual.repetitions.value_or(0), enteredLoad(actual), actual.side};
     const auto parsed = sportForm::readSet(base, text);
     auto result = actual;
     result.repetitions = parsed.repetitions;
@@ -101,7 +130,9 @@ namespace
 SportWorkoutEditor::SportWorkoutEditor(QObject* parent) : QObject{parent} {}
 void SportWorkoutEditor::openDraft(core::SportCheckpoint checkpoint)
 {
+    returnToSets();
     m_error.clear();
+    m_storageError = false;
     m_liveElapsed = {};
     m_checkpoint = std::move(checkpoint);
     m_original.reset();
@@ -112,12 +143,15 @@ void SportWorkoutEditor::openDraft(core::SportCheckpoint checkpoint)
     m_discardRequested = false;
     m_status = m_saved ? "Черновик сохранён на устройстве" : "Черновик ещё не сохранён";
     emit changed();
+    emit previousChanged();
     emit timeChanged();
     emit statusChanged();
 }
 void SportWorkoutEditor::openResult(core::SportWorkoutRevision revision)
 {
+    returnToSets();
     m_error.clear();
+    m_storageError = false;
     m_liveElapsed = {};
     m_checkpoint = {revision.workout, {}, 0};
     m_original = std::move(revision);
@@ -129,6 +163,7 @@ void SportWorkoutEditor::openResult(core::SportWorkoutRevision revision)
     m_discardRequested = false;
     m_status = "Сохранено на устройстве · синхронизация ещё не подключена";
     emit changed();
+    emit previousChanged();
     emit timeChanged();
     emit statusChanged();
 }
@@ -156,6 +191,182 @@ bool SportWorkoutEditor::saved() const
 {
     return m_saved;
 }
+bool SportWorkoutEditor::hasStorageError() const
+{
+    return m_storageError;
+}
+void SportWorkoutEditor::setPreviousResults(std::vector<core::SportWorkoutRecord> values)
+{
+    const auto projected = core::buildSportProgress(values);
+    const auto* series = std::get_if<std::vector<core::SportProgressSeries>>(&projected);
+    m_previousSeries = series ? *series : std::vector<core::SportProgressSeries>{};
+    emit previousChanged();
+}
+QVariantMap SportWorkoutEditor::previousResults() const
+{
+    QVariantMap result;
+    for (const auto& item : m_checkpoint.draft.items)
+    {
+        for (const auto& actual : item.actual)
+        {
+            QVariantMap description{{"text", "Нет прошлого выполнения с такими стороной, нагрузкой и условиями. "
+                                             "Проверьте условия здесь и в прошлом занятии."},
+                                    {"workoutId", ""}};
+            try
+            {
+                auto context = item;
+                context.plan.conditions = sportForm::readConditions(item.plan, m_checkpoint.editorText);
+                if (context.plan.conditions.amplitude.empty())
+                {
+                    description["text"] = "Нет сравнения: укажите ориентир амплитуды здесь и в прошлом занятии.";
+                }
+                else if (!context.plan.conditions.comparable)
+                {
+                    description["text"] =
+                        "Нет сравнения: укажите высоту опоры или расстояние до стены здесь и в прошлом занятии.";
+                }
+                auto input = m_checkpoint.editorText;
+                // Повторения не определяют сопоставимость; незаполненный факт остаётся пустым в форме.
+                input[actual.identifier + "/reps"] = "1";
+                const core::SportPlannedSet base{actual.identifier, 1, enteredLoad(actual), actual.side};
+                const auto parsed = sportForm::readSet(base, input);
+                auto selected = actual;
+                selected.side = parsed.side;
+                selected.load = parsed.load;
+                auto workout = m_checkpoint.draft;
+                const auto dateInput =
+                    parseDate(sportForm::text(m_checkpoint.editorText, "date", dateText(workout.date)));
+                if (!dateInput.isValid())
+                {
+                    throw std::runtime_error{"Неполная дата"};
+                }
+                workout.date = std::chrono::year{dateInput.year()} / dateInput.month() / dateInput.day();
+                const auto previous = core::previousSportResults(m_previousSeries, workout, context, selected);
+                if (!previous.empty())
+                {
+                    QStringList values;
+                    for (const auto& value : previous)
+                    {
+                        values.append(QString{"%1 повт. · %2"}
+                                          .arg(*value.actual.repetitions)
+                                          .arg(sportForm::load(value.actual.load)));
+                    }
+                    const auto date = previous.front().date;
+                    const auto displayDate =
+                        QDate{static_cast<int>(date.year()), static_cast<int>(static_cast<unsigned>(date.month())),
+                              static_cast<int>(static_cast<unsigned>(date.day()))}
+                            .toString("dd.MM.yyyy");
+                    QStringList conditions{QString::fromStdString(context.plan.conditions.amplitude)};
+                    if (context.plan.conditions.supportHeightMillimeters)
+                    {
+                        conditions.append(
+                            QString{"Опора %1 мм"}.arg(*context.plan.conditions.supportHeightMillimeters));
+                    }
+                    if (context.plan.conditions.wallDistanceMillimeters)
+                    {
+                        conditions.append(
+                            QString{"До стены %1 мм"}.arg(*context.plan.conditions.wallDistanceMillimeters));
+                    }
+                    if (!context.plan.conditions.note.empty())
+                    {
+                        conditions.append(QString::fromStdString(context.plan.conditions.note));
+                    }
+                    description["text"] = QString{"В прошлый раз · %1 · %2\n%3\n%4"}.arg(
+                        displayDate, sportForm::side(selected.side), conditions.join(" · "), values.join("; "));
+                    description["workoutId"] = QString::fromStdString(previous.front().workoutIdentifier);
+                }
+            }
+            catch (const std::exception&)
+            {
+                // Промежуточная строка условий/нагрузки не подтверждает сопоставимость.
+            }
+            result.insert(QString::fromStdString(actual.identifier), description);
+        }
+    }
+
+    return result;
+}
+QVariantMap SportWorkoutEditor::setFeedback() const
+{
+    QVariantMap result;
+    for (const auto& item : m_checkpoint.draft.items)
+    {
+        for (const auto& actual : item.actual)
+        {
+            bool modified{};
+            if (actual.state == core::SportSetState::Performed)
+            {
+                try
+                {
+                    const auto parsed = readActual(actual, m_checkpoint.editorText);
+                    modified = parsed.repetitions != actual.repetitions || parsed.load != actual.load ||
+                               parsed.side != actual.side;
+                }
+                catch (const std::exception&)
+                {
+                    modified = true;
+                }
+            }
+            const auto identifier = QString::fromStdString(actual.identifier);
+            result.insert(identifier, QVariantMap{{"modified", modified},
+                                                  {"error", identifier == m_errorSet ? m_error : QString{}}});
+        }
+    }
+
+    return result;
+}
+bool SportWorkoutEditor::preview() const
+{
+    return m_preview;
+}
+void SportWorkoutEditor::returnToSets()
+{
+    m_preview = false;
+    emit previewChanged();
+}
+bool SportWorkoutEditor::preparePreview()
+{
+    const auto feedback = setFeedback();
+    for (const auto& item : m_checkpoint.draft.items)
+    {
+        for (const auto& actual : item.actual)
+        {
+            const auto identifier = QString::fromStdString(actual.identifier);
+            if (feedback.value(identifier).toMap().value("modified").toBool() ||
+                actual.state == core::SportSetState::Pending)
+            {
+                m_errorSet = identifier;
+                reportError(actual.state == core::SportSetState::Pending
+                                ? "Запишите выполнение или явно пропустите этот подход."
+                                : "Числа изменены. Нажмите «Применить изменения» у этого подхода.");
+                emit feedbackChanged();
+                emit focusRequested(QString::fromStdString(item.plan.identifier), identifier);
+                return false;
+            }
+        }
+    }
+    if (core::summarizeSportDuration(m_checkpoint.draft.timer).unresolved)
+    {
+        reportError("Выберите способ учёта отсутствия перед итогами.");
+        return false;
+    }
+    const auto parsed = candidate();
+    if (const auto* error = std::get_if<core::SportRejection>(&parsed))
+    {
+        reportError(QString::fromStdString(error->reason));
+        return false;
+    }
+    // В итогах показываем те же разобранные условия, дату и заметки, что пойдут на запись.
+    m_checkpoint.draft = std::get<core::SportWorkoutDraft>(parsed);
+    m_error.clear();
+    m_errorSet.clear();
+    emit statusChanged();
+    emit feedbackChanged();
+    emit changed();
+    m_preview = true;
+    emit previewChanged();
+    return true;
+}
 QString SportWorkoutEditor::restrictionsSnapshot() const
 {
     return QString::fromStdString(m_checkpoint.draft.restrictionsSnapshot);
@@ -163,6 +374,10 @@ QString SportWorkoutEditor::restrictionsSnapshot() const
 QString SportWorkoutEditor::title() const
 {
     return QString::fromStdString(m_checkpoint.draft.originalPlan.title);
+}
+QString SportWorkoutEditor::workoutIdentifier() const
+{
+    return QString::fromStdString(m_checkpoint.draft.identifier);
 }
 QString SportWorkoutEditor::status() const
 {
@@ -179,8 +394,11 @@ const std::optional<core::SportWorkoutRevision>& SportWorkoutEditor::original() 
 QVariantList SportWorkoutEditor::fields() const
 {
     const auto& draft = m_checkpoint.draft;
-    return {sportForm::field("date", "Дата занятия (ГГГГ-ММ-ДД)",
-                             sportForm::text(m_checkpoint.editorText, "date", dateText(draft.date))),
+    const auto rawDate = sportForm::text(m_checkpoint.editorText, "date", dateText(draft.date));
+    const auto parsedDate = parseDate(rawDate);
+
+    return {sportForm::field("date", "Дата занятия (ДД.ММ.ГГГГ)",
+                             parsedDate.isValid() ? parsedDate.toString("dd.MM.yyyy") : rawDate),
             sportForm::field(
                 "duration", "Итоговая длительность, с (необязательно, 1–604800)",
                 sportForm::text(
@@ -204,15 +422,15 @@ QVariantList SportWorkoutEditor::items() const
                 std::ranges::find(item.plan.sets, actual.plannedIdentifier, &core::SportPlannedSet::identifier);
             const auto planned = plan == item.plan.sets.end()
                                      ? QString{"Вне плана"}
-                                     : QString{"План: %1 повт. · %2 · %3"}
+                                     : QString{"План: %1 повт. · %2"}
                                            .arg(plan->repetitions)
-                                           .arg(sportForm::load(plan->load), sportForm::side(plan->side));
+                                           .arg(sportForm::load(plan->load));
             const auto fact = actual.state == core::SportSetState::Performed
-                                  ? QString{"%1 повт. · %2 · %3"}
+                                  ? QString{"%1 повт. · %2"}
                                         .arg(*actual.repetitions)
-                                        .arg(sportForm::load(actual.load), sportForm::side(actual.side))
+                                        .arg(sportForm::load(actual.load))
                                   : state(actual.state);
-            auto fields = sportForm::setFields(actual.identifier, actual.load, m_checkpoint.editorText,
+            auto fields = sportForm::setFields(actual.identifier, enteredLoad(actual), m_checkpoint.editorText,
                                                number(actual.repetitions));
             if (item.plan.exercise.requirements.dumbbellQuantity)
             {
@@ -243,13 +461,28 @@ QVariantList SportWorkoutEditor::items() const
                     extraLoadPresent = true;
                 }
             }
-            sets.append(QVariantMap{{"identifier", QString::fromStdString(actual.identifier)},
-                                    {"state", state(actual.state)},
-                                    {"bodyweight", actual.load.index() == 0},
-                                    {"extraLoadPresent", extraLoadPresent},
-                                    {"plan", planned},
-                                    {"fact", fact},
-                                    {"fields", fields}});
+            auto selectedSide = actual.side;
+            const auto rawSide = sportForm::text(m_checkpoint.editorText, actual.identifier + "/side");
+            bool sideValid{};
+            const auto sideValue = rawSide.toInt(&sideValid);
+            if (sideValid && sideValue >= 0 && sideValue <= 4)
+            {
+                selectedSide = static_cast<core::SportSide>(sideValue);
+            }
+            sets.append(QVariantMap{
+                {"identifier", QString::fromStdString(actual.identifier)},
+                {"index", static_cast<int>(sets.size()) + 1},
+                {"side", sportForm::side(selectedSide)},
+                {"state", state(actual.state)},
+                {"bodyweight", actual.load.index() == 0},
+                {"extraLoadPresent", extraLoadPresent},
+                {"plan", planned + (plan != item.plan.sets.end() && plan->side != selectedSide
+                                        ? " · " + sportForm::side(plan->side)
+                                        : QString{})},
+                {"fact", fact + (actual.state == core::SportSetState::Performed && actual.side != selectedSide
+                                     ? " · " + sportForm::side(actual.side)
+                                     : QString{})},
+                {"fields", fields}});
         }
         result.append(QVariantMap{
             {"identifier", QString::fromStdString(item.plan.identifier)},
@@ -353,23 +586,24 @@ QVariantMap SportWorkoutEditor::timeSummary() const
     {
         summary.active += m_liveElapsed;
     }
-    return {{"total", summary.total ? duration(*summary.total) : "Не определено"},
-            {"active", duration(summary.active)},
-            {"corrected", summary.corrected ? duration(*summary.corrected) : "Не задана"},
-            {"paused", m_checkpoint.draft.timer.paused},
-            {"unresolved", summary.unresolved},
-            {"warning", summary.warning}};
+    return {
+        {"total", summary.total ? duration(*summary.total) : "Не определено"},
+        {"active", duration(summary.active)},
+        {"corrected", summary.corrected ? duration(*summary.corrected) : "Не задана"},
+        {"paused", m_checkpoint.draft.timer.paused},
+        {"unresolved", static_cast<int>(std::ranges::count_if(m_checkpoint.draft.timer.absences, [](const auto& absence)
+                                                              { return !absence.decision.has_value(); }))},
+        {"warning", summary.warning}};
 }
 core::SportResult<core::SportWorkoutDraft> SportWorkoutEditor::candidate() const
 {
     try
     {
         auto draft = m_checkpoint.draft;
-        const auto date =
-            QDate::fromString(sportForm::text(m_checkpoint.editorText, "date", dateText(draft.date)), Qt::ISODate);
+        const auto date = parseDate(sportForm::text(m_checkpoint.editorText, "date", dateText(draft.date)));
         if (!date.isValid() || date.year() < 1 || date.year() > 9999)
         {
-            throw std::runtime_error{"Проверьте дату: ГГГГ-ММ-ДД."};
+            throw std::runtime_error{"Проверьте дату: ДД.ММ.ГГГГ."};
         }
         draft.date = std::chrono::year{date.year()} / date.month() / date.day();
         draft.notes =
@@ -392,7 +626,12 @@ core::SportResult<core::SportWorkoutDraft> SportWorkoutEditor::candidate() const
             {
                 if (actual.state == core::SportSetState::Performed)
                 {
-                    actual = readActual(actual, m_checkpoint.editorText);
+                    const auto parsed = readActual(actual, m_checkpoint.editorText);
+                    if (parsed.repetitions != actual.repetitions || parsed.load != actual.load ||
+                        parsed.side != actual.side)
+                    {
+                        return core::SportRejection{"input", "Примените изменённый подход перед сохранением."};
+                    }
                 }
             }
         }
@@ -407,6 +646,7 @@ void SportWorkoutEditor::acknowledge(std::uint64_t sequence)
 {
     m_checkpoint.sequence = sequence;
     m_saved = true;
+    m_storageError = false;
     m_status = correcting() ? "Черновик исправления сохранён на устройстве. Результат ещё не изменён."
                             : "Черновик сохранён на устройстве";
     emit statusChanged();
@@ -415,10 +655,12 @@ void SportWorkoutEditor::reportError(const QString& message)
 {
     m_error = message;
     emit statusChanged();
+    emit feedbackChanged();
 }
 void SportWorkoutEditor::reportStorageError(const QString& message)
 {
     m_status = message;
+    m_storageError = true;
     emit statusChanged();
 }
 void SportWorkoutEditor::applyTimer(core::SportTimerState timer)
@@ -454,12 +696,15 @@ void SportWorkoutEditor::applyPrepared(core::SportWorkoutDraft draft)
 void SportWorkoutEditor::edited(bool structural)
 {
     m_error.clear();
+    m_errorSet.clear();
+    emit feedbackChanged();
     m_saved = false;
     m_status = correcting() ? "Черновик исправления ещё не сохранён." : "Изменения ещё не сохранены";
     if (structural)
     {
         emit changed();
     }
+    emit previousChanged();
     emit statusChanged();
     if (active())
     {
@@ -477,7 +722,7 @@ void SportWorkoutEditor::setField(const QString& key, const QString& value)
         return;
     }
     m_checkpoint.editorText[key.toStdString()] = value.toStdString();
-    edited(key.endsWith("/newPain"));
+    edited(key.endsWith("/newPain") || key.endsWith("/side"));
 }
 bool SportWorkoutEditor::apply(core::SportResult<core::SportWorkoutDraft> result)
 {
@@ -510,20 +755,114 @@ void SportWorkoutEditor::recordSet(const QString& identifier, const QString& set
             {
                 return;
             }
-            apply(core::SportWorkoutService{}.recordSet(m_checkpoint.draft, item.plan.identifier,
-                                                        readActual(*actual, m_checkpoint.editorText)));
+            m_errorSet = setIdentifier;
+            if (!apply(core::SportWorkoutService{}.recordSet(m_checkpoint.draft, item.plan.identifier,
+                                                             readActual(*actual, m_checkpoint.editorText))))
+            {
+                emit focusRequested(identifier, setIdentifier);
+            }
             return;
         }
     }
     catch (const std::exception& error)
     {
+        m_errorSet = setIdentifier;
         reportError(QString::fromUtf8(error.what()));
+        emit focusRequested(identifier, setIdentifier);
+    }
+}
+void SportWorkoutEditor::usePlan(const QString& identifier, const QString& setIdentifier)
+{
+    if (!editing())
+    {
+        return;
+    }
+    for (const auto& item : m_checkpoint.draft.items)
+    {
+        if (item.plan.identifier != identifier.toStdString())
+        {
+            continue;
+        }
+        const auto actual =
+            std::ranges::find(item.actual, setIdentifier.toStdString(), &core::SportActualSet::identifier);
+        if (actual == item.actual.end())
+        {
+            return;
+        }
+        const auto plan =
+            std::ranges::find(item.plan.sets, actual->plannedIdentifier, &core::SportPlannedSet::identifier);
+        if (plan == item.plan.sets.end())
+        {
+            return;
+        }
+        const auto fields =
+            sportForm::setFields(actual->identifier, plan->load, {}, QString::number(plan->repetitions));
+        for (const auto& value : fields)
+        {
+            const auto field = value.toMap();
+            m_checkpoint.editorText[field.value("key").toString().toStdString()] =
+                field.value("value").toString().toStdString();
+        }
+        m_checkpoint.editorText[actual->identifier + "/side"] = std::to_string(static_cast<int>(plan->side));
+        edited(true);
+
+        return;
+    }
+}
+void SportWorkoutEditor::resetSet(const QString& identifier, const QString& setIdentifier)
+{
+    if (!editing())
+    {
+        return;
+    }
+    for (auto& item : m_checkpoint.draft.items)
+    {
+        if (item.plan.identifier != identifier.toStdString())
+        {
+            continue;
+        }
+        const auto actual =
+            std::ranges::find(item.actual, setIdentifier.toStdString(), &core::SportActualSet::identifier);
+        if (actual == item.actual.end())
+        {
+            return;
+        }
+        const auto fields = sportForm::setFields(actual->identifier, enteredLoad(*actual), m_checkpoint.editorText,
+                                                 number(actual->repetitions));
+        for (const auto& value : fields)
+        {
+            const auto field = value.toMap();
+            m_checkpoint.editorText[field.value("key").toString().toStdString()] =
+                field.value("value").toString().toStdString();
+        }
+        actual->state = core::SportSetState::Pending;
+        actual->repetitions.reset();
+        actual->skipReason.clear();
+        edited(true);
+
+        return;
     }
 }
 void SportWorkoutEditor::skipSet(const QString& identifier, const QString& setIdentifier)
 {
     if (editing())
     {
+        for (const auto& item : m_checkpoint.draft.items)
+        {
+            if (item.plan.identifier != identifier.toStdString()) continue;
+            const auto actual = std::ranges::find(item.actual, setIdentifier.toStdString(), &core::SportActualSet::identifier);
+            if (actual == item.actual.end() || actual->state != core::SportSetState::Performed) break;
+            // Пропуск старого результата не должен уничтожать прежний факт в черновике правки.
+            const auto fields = sportForm::setFields(actual->identifier, actual->load, m_checkpoint.editorText,
+                                                     number(actual->repetitions));
+            for (const auto& entry : fields)
+            {
+                const auto descriptor = entry.toMap();
+                m_checkpoint.editorText[descriptor.value("key").toString().toStdString()] =
+                    descriptor.value("value").toString().toStdString();
+            }
+            break;
+        }
         apply(core::SportWorkoutService{}.skipSet(m_checkpoint.draft, identifier.toStdString(),
                                                   setIdentifier.toStdString()));
     }
@@ -559,7 +898,11 @@ void SportWorkoutEditor::replaceExercise(const QString& identifier, const core::
 {
     if (editing())
     {
-        apply(core::SportWorkoutService{}.replaceExercise(m_checkpoint.draft, identifier.toStdString(), replacement));
+        if (apply(
+                core::SportWorkoutService{}.replaceExercise(m_checkpoint.draft, identifier.toStdString(), replacement)))
+        {
+            emit itemSelected(QString::fromStdString(replacement.identifier));
+        }
     }
 }
 void SportWorkoutEditor::removeItem(const QString& identifier)
@@ -653,7 +996,7 @@ void SportWorkoutEditor::retry()
 }
 void SportWorkoutEditor::finish()
 {
-    if (editing())
+    if (editing() && preparePreview())
     {
         emit finishRequested();
     }
@@ -665,6 +1008,15 @@ void SportWorkoutEditor::resume()
         m_visible = true;
         emit changed();
     }
+}
+void SportWorkoutEditor::goBack()
+{
+    if (m_preview && editing())
+    {
+        returnToSets();
+        return;
+    }
+    close();
 }
 void SportWorkoutEditor::close()
 {
@@ -710,6 +1062,7 @@ void SportWorkoutEditor::openCorrection(core::SportCorrectionCheckpoint value)
     m_saved = true;
     m_status = "Восстановлен черновик исправления. Сохранённый результат ещё не изменён.";
     emit changed();
+    emit previousChanged();
     emit timeChanged();
     emit statusChanged();
 }
@@ -744,7 +1097,10 @@ void SportWorkoutEditor::appendExercise(const core::SportProgramItem& item)
 {
     if (editing())
     {
-        apply(core::SportWorkoutService{}.addExercise(m_checkpoint.draft, item));
+        if (apply(core::SportWorkoutService{}.addExercise(m_checkpoint.draft, item)))
+        {
+            emit itemSelected(QString::fromStdString(item.identifier));
+        }
     }
 }
 void SportWorkoutEditor::requestAdditionalExercise(const QString& identifier)

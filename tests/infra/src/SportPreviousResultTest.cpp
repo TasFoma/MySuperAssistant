@@ -1,5 +1,6 @@
 #include "msa/core/SportWorkoutService.h"
 #include "msa/infra/SportCatalog.h"
+#include "msa/ui/SportJournalModel.h"
 #include "msa/ui/SportWorkoutEditor.h"
 
 #include <gtest/gtest.h>
@@ -133,4 +134,118 @@ TEST(SportPreviousResultTest, StorageRetryStateClearsOnlyOnAcknowledgementAndDat
     editor.acknowledge(2);
     EXPECT_TRUE(editor.saved());
     EXPECT_FALSE(editor.hasStorageError());
+}
+
+TEST(SportPreviousResultTest, ChangedPerformedInputBlocksPreviewAndSaveUntilExplicitApplication)
+{
+    msa::ui::SportWorkoutEditor editor;
+    editor.openDraft({draft(), {}, 1});
+    const auto identifier = QString::fromStdString(editor.checkpoint().draft.items.front().actual.front().identifier);
+    editor.usePlan("item", identifier);
+    editor.recordSet("item", identifier);
+    editor.setField(identifier + "/reps", "9");
+    EXPECT_TRUE(editor.setFeedback().value(identifier).toMap().value("modified").toBool());
+    EXPECT_FALSE(editor.preparePreview());
+    EXPECT_TRUE(std::holds_alternative<msa::core::SportRejection>(editor.candidate()));
+    EXPECT_EQ(editor.checkpoint().draft.items.front().actual.front().repetitions, 8);
+    const auto checkpoint = editor.checkpoint();
+    msa::ui::SportWorkoutEditor restored;
+    restored.openDraft(checkpoint);
+    EXPECT_FALSE(restored.preparePreview());
+    EXPECT_EQ(restored.checkpoint().editorText.at(identifier.toStdString() + "/reps"), "9");
+    restored.recordSet("item", identifier);
+    EXPECT_TRUE(restored.preparePreview());
+    EXPECT_EQ(std::get<msa::core::SportWorkoutDraft>(restored.candidate()).items.front().actual.front().repetitions, 9);
+    restored.setField(identifier + "/mass", "1,");
+    EXPECT_FALSE(restored.preparePreview());
+    EXPECT_EQ(restored.checkpoint().editorText.at(identifier.toStdString() + "/mass"), "1,");
+}
+TEST(SportPreviousResultTest, InvalidSetReportsLocalFeedbackAndPendingSetCannotPreview)
+{
+    msa::ui::SportWorkoutEditor editor;
+    editor.openDraft({draft(), {}, 1});
+    const auto identifier = QString::fromStdString(editor.checkpoint().draft.items.front().actual.front().identifier);
+    editor.recordSet("item", identifier);
+    EXPECT_FALSE(editor.setFeedback().value(identifier).toMap().value("error").toString().isEmpty());
+    EXPECT_FALSE(editor.preparePreview());
+    editor.skipSet("item", identifier);
+    EXPECT_TRUE(editor.preparePreview());
+}
+
+TEST(SportPreviousResultTest, ProgramRepeatCopiesOnlyExplicitDoseAndCanChooseOtherSide)
+{
+    auto workout = draft();
+    msa::core::SportProgramCheckpoint checkpoint;
+    checkpoint.program.identifier = "program";
+    checkpoint.program.revision = "revision";
+    checkpoint.program.title = "Программа";
+    checkpoint.program.sessions = {workout.originalPlan};
+    msa::ui::SportProgramEditor editor;
+    editor.open(checkpoint, std::nullopt);
+    editor.setField("planned/reps", "12");
+    editor.setField("planned/mass", "2,50");
+    editor.repeatSet("item", "planned", "repeated", false);
+    EXPECT_EQ(editor.checkpoint().program.sessions.front().items.front().sets.size(), 2);
+    EXPECT_EQ(editor.checkpoint().editorText.at("repeated/reps"), "12");
+    EXPECT_EQ(editor.checkpoint().editorText.at("repeated/mass"), "2,50");
+    EXPECT_EQ(editor.checkpoint().program.sessions.front().items.front().sets.back().identifier, "repeated");
+    editor.addSet("item", "empty");
+    EXPECT_TRUE(editor.checkpoint().editorText.at("empty/reps").empty());
+    const auto catalog = msa::infra::loadBundledSportCatalog();
+    const auto exercise = std::ranges::find(catalog, "sport-19", &msa::core::SportExerciseRevision::identifier);
+    auto& item = checkpoint.program.sessions.front().items.front();
+    item.exercise = *exercise;
+    item.sets.front().load = msa::core::BodyweightLoad{};
+    item.sets.front().side = exercise->sides.front();
+    editor.open(checkpoint, std::nullopt);
+    editor.repeatSet("item", "planned", "opposite", true);
+    EXPECT_EQ(editor.checkpoint().program.sessions.front().items.front().sets.size(), 2);
+    EXPECT_EQ(editor.checkpoint().program.sessions.front().items.front().sets.back().side, exercise->sides.back());
+    EXPECT_EQ(editor.checkpoint().program.sessions.front().items.front().sets.front().side, exercise->sides.front());
+}
+TEST(SportPreviousResultTest, PreviewBackReturnsToFieldsAndPreviousResultBackResumesSameWorkout)
+{
+    msa::ui::SportJournalModel journal;
+    auto* active = journal.workoutEditor();
+    active->openDraft({draft(), {}, 1});
+    const auto identifier = QString::fromStdString(active->checkpoint().draft.items.front().actual.front().identifier);
+    active->usePlan("item", identifier);
+    active->recordSet("item", identifier);
+    active->reportError("Прежний отказ перехода к итогам");
+    EXPECT_TRUE(active->preparePreview());
+    EXPECT_FALSE(active->status().contains("Прежний отказ"));
+    active->goBack();
+    EXPECT_TRUE(active->visible());
+    EXPECT_FALSE(active->preview());
+    active->acknowledge(2);
+    journal.openPreviousWorkout("previous");
+    active->close();
+    EXPECT_FALSE(active->visible());
+    auto previous = draft();
+    previous.identifier = "previous";
+    journal.resultEditor()->openResult({"revision", {}, previous, false});
+    journal.resultEditor()->close();
+    EXPECT_TRUE(active->visible());
+    EXPECT_EQ(active->workoutIdentifier(), "current");
+    EXPECT_EQ(active->checkpoint().draft.items.front().actual.front().repetitions, 8);
+}
+
+TEST(SportPreviousResultTest, HistoryOrdersSameDaySessionsByStartAndLabelsLocalTime)
+{
+    msa::ui::SportJournalModel journal;
+    std::vector<msa::core::SportWorkoutRecord> records;
+    for (int index = 0; index < 40; ++index)
+    {
+        auto workout = draft();
+        workout.identifier = "history-" + std::to_string(index);
+        workout.timer.begin = msa::core::SportInstant{std::chrono::hours{index}};
+        workout.utcOffsetMinutes = 180;
+        records.push_back({{"revision-" + std::to_string(index), {}, workout, false}});
+    }
+    journal.applyHistory(records);
+    const auto history = journal.history();
+    ASSERT_EQ(history.size(), 40);
+    EXPECT_EQ(history.front().toMap().value("identifier").toString(), "history-39");
+    EXPECT_TRUE(history.front().toMap().value("status").toString().contains("Начало 18:00:00"));
+    EXPECT_EQ(history.back().toMap().value("identifier").toString(), "history-0");
 }
