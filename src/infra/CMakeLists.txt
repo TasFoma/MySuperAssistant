@@ -1,4 +1,19 @@
 add_library(msa_infra STATIC
+    include/msa/infra/PlannerClock.h
+    src/PlannerClock.cpp
+    include/msa/infra/PlatformReminderScheduler.h
+    include/msa/infra/SqlitePlannerReplica.h
+    include/msa/infra/detail/PlannerReplicaSql.h
+    src/SqlitePlannerReplica.cpp
+    src/PlannerReplicaActions.cpp
+    src/PlannerReplicaPayload.cpp
+    src/PlannerReplicaSql.cpp
+    include/msa/infra/SqlitePlannerOutbox.h
+    src/SqlitePlannerOutbox.cpp
+    include/msa/infra/SqliteOperationLedger.h
+    src/SqliteOperationLedger.cpp
+    include/msa/infra/CalendarCodec.h
+    src/CalendarCodec.cpp
     include/msa/infra/SportProgramCatalog.h
     src/SportProgramCatalog.cpp
     include/msa/infra/SportCatalog.h
@@ -75,3 +90,15 @@ qt_add_resources(msa_infra "sport_content"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
     FILES resources/SportExercises.json resources/SportPrograms.json
 )
+
+if(ANDROID)
+    target_sources(msa_infra PRIVATE platform/android/src/AndroidReminderScheduler.cpp)
+elseif(WIN32)
+    target_sources(msa_infra PRIVATE
+        platform/windows/include/msa/infra/detail/WindowsReminderScheduler.h
+        platform/windows/src/WindowsReminderScheduler.cpp
+        platform/windows/src/PlannerReminderWorker.cpp)
+    target_include_directories(msa_infra PRIVATE platform/windows/include)
+    target_compile_definitions(msa_infra PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(msa_infra PRIVATE taskschd ole32 oleaut32 shell32 propsys runtimeobject windowsapp comsuppw)
+endif()

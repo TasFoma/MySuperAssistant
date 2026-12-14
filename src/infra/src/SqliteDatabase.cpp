@@ -42,7 +42,7 @@ void validateMigrations(const std::vector<SqliteMigration>& migrations)
 
 }  // namespace
 
-SqliteDatabase::SqliteDatabase(const QString& filePath, const std::vector<SqliteMigration>& migrations)
+SqliteDatabase::SqliteDatabase(const QString& filePath, const std::vector<SqliteMigration>& migrations, bool allowUpgradeExisting)
 {
     if (filePath.trimmed().isEmpty()) {
         throw std::invalid_argument{"Укажите путь к файлу SQLite"};
@@ -57,6 +57,11 @@ SqliteDatabase::SqliteDatabase(const QString& filePath, const std::vector<Sqlite
         m_database.setDatabaseName(filePath);
         if (!m_database.open()) {
             throw sqlError(QStringLiteral("Не удалось открыть SQLite"), m_database.lastError());
+        }
+        const auto existingVersion = schemaVersion();
+        const auto targetVersion = migrations.empty() ? kBaseSchemaVersion : migrations.back().version;
+        if (!allowUpgradeExisting && existingVersion > 0 && existingVersion < targetVersion) {
+            throw std::runtime_error{"Обновление существующей базы требует отдельного разрешения."};
         }
         execute(QStringLiteral("PRAGMA foreign_keys = ON"));
         if (integerValue(QStringLiteral("PRAGMA foreign_keys")) != 1) {

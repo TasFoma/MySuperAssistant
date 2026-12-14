@@ -1,6 +1,7 @@
 #pragma once
 
 #include "msa/core/ClientData.h"
+#include "msa/ui/CalendarModel.h"
 #include "msa/ui/ClientListModel.h"
 
 #include <QMetaType>
@@ -18,6 +19,7 @@ namespace msa::ui
 class ClientModels final : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(msa::ui::CalendarModel* calendar READ calendar CONSTANT)
     Q_PROPERTY(msa::ui::ClientListModel* tasks READ tasks CONSTANT)
     Q_PROPERTY(msa::ui::ClientListModel* reminders READ reminders CONSTANT)
     Q_PROPERTY(msa::ui::ClientListModel* habits READ habits CONSTANT)
@@ -28,6 +30,11 @@ class ClientModels final : public QObject
     Q_PROPERTY(msa::ui::ClientListModel* profile READ profile CONSTANT)
     Q_PROPERTY(msa::ui::ClientListModel* moods READ moods CONSTANT)
     Q_PROPERTY(msa::ui::ClientListModel* routes READ routes CONSTANT)
+    Q_PROPERTY(bool plannerActionsEnabled READ plannerCreationEnabled NOTIFY connectionChanged)
+    Q_PROPERTY(QString plannerSyncError READ plannerSyncError NOTIFY plannerQueueChanged)
+    Q_PROPERTY(QString reminderDeliveryStatus READ reminderDeliveryStatus NOTIFY plannerQueueChanged)
+    Q_PROPERTY(bool plannerCreationEnabled READ plannerCreationEnabled NOTIFY connectionChanged)
+    Q_PROPERTY(QVariantList pendingPlannerEntries READ pendingPlannerEntries NOTIFY plannerQueueChanged)
     Q_PROPERTY(bool online READ online NOTIFY connectionChanged)
     Q_PROPERTY(bool serverActionsEnabled READ online NOTIFY connectionChanged)
     Q_PROPERTY(bool reconnectAvailable READ reconnectAvailable NOTIFY connectionChanged)
@@ -46,6 +53,27 @@ class ClientModels final : public QObject
 public:
     /// @brief Создаёт пустые модели без действий во внешнем мире.
     explicit ClientModels(QObject* parent = nullptr);
+    /// @brief Доступно надёжное локальное сохранение или обычная серверная запись.
+    [[nodiscard]] bool plannerCreationEnabled() const;
+    /// @brief Новые записи на устройстве с причинами отказа синхронизации.
+    [[nodiscard]] QVariantList pendingPlannerEntries() const;
+    /// @brief Связка сообщает доступность локальной базы и текущую очередь.
+    void setPlannerQueue(bool available, const std::vector<core::ClientPendingPlannerEntry>& entries);
+    /// @brief Восстанавливает проверенный планировщик, сохраняя состояние без связи.
+    void restorePlannerCache(const std::vector<core::ClientReadResult>& results);
+    /// @brief Явный повтор синхронизации с теми же идентификаторами операций.
+    Q_INVOKABLE void retryPlannerSync();
+    /// @brief Местные списки обновляются независимо от состояния транспорта.
+    void applyLocalPlanner(const core::ClientSnapshot& snapshot);
+    void applyLocalCalendar(const core::ClientCalendarRange& range);
+    [[nodiscard]] QString plannerSyncError() const;
+    [[nodiscard]] QString reminderDeliveryStatus() const;
+    void setPlannerSyncError(const QString& message);
+    void setReminderDeliveryStatus(const QString& message);
+    Q_INVOKABLE void resolvePlannerConflict(const QString& uuid, bool keepLocal);
+    Q_INVOKABLE void enableReminderOnDevice(const QString& identifier, bool enabled);
+    /// @brief Общее представление расширенного календаря.
+    [[nodiscard]] CalendarModel* calendar();
     /// @brief Список tasks со стабильным временем жизни.
     [[nodiscard]] ClientListModel* tasks();
     /// @brief Список reminders со стабильным временем жизни.
@@ -93,6 +121,10 @@ public:
     [[nodiscard]] QString savedUserIdentifier() const;
     /// @brief Метки сессии/выбора для отбрасывания устаревших ответов.
     [[nodiscard]] std::uint64_t sessionRevision() const;
+    /// @brief Меняется при смене адреса/учётных данных/процесса сервера, но не при обычном переподключении.
+    [[nodiscard]] std::uint64_t serverDataRevision() const;
+    /// @brief Связывает снимок с процессом сервера, защищая старые ID при перезапуске.
+    void setServerInstance(const QString& identifier);
     [[nodiscard]] std::uint64_t viewRevision() const;
     /// @brief Переносит состояние подключения, не очищая последние строки.
     void setConnectionState(core::ClientConnectionState state, int attempt = 0, int retryDelayMs = 0);
@@ -128,6 +160,13 @@ public:
     /// @brief Убирает сообщение ошибки по явному действию пользователя.
     Q_INVOKABLE void clearError();
 signals:
+    void localPlannerActionRequested(msa::core::ClientAction action); ///< @brief Предметное действие на устройстве.
+    void localPlannerReadRequested(msa::core::ClientReadRequest request); ///< @brief Чтение из местной базы.
+    void plannerConflictRequested(QString uuid, bool keepLocal); ///< @brief Явный выбор версии.
+    void reminderDeviceRequested(qlonglong identifier, bool enabled); ///< @brief Выбор устройства доставки.
+    void plannerCreateRequested(msa::core::ClientPlannerAction action); ///< @brief Сохранение новой записи на устройстве.
+    void plannerRetryRequested(); ///< @brief Явный повтор отклонённой синхронизации.
+    void plannerQueueChanged(); ///< @brief Изменился список локальных записей.
     void connectionChanged();      ///< @brief Изменились состояние/доступность действий.
     void metadataChanged();        ///< @brief Приняты метаданные снимка.
     void selectionChanged();       ///< @brief Локально выбран другой чат.
@@ -150,6 +189,7 @@ private:
         bool hasMore{true};
         std::uint64_t session{};
     };
+    [[nodiscard]] bool applyValue(const core::ClientReadResult& result, std::uint64_t view);
     void requestRead(core::ClientReadRequest request);
     void refreshMessages(bool restart);
     [[nodiscard]] bool submit(core::ClientAction action);
@@ -157,6 +197,7 @@ private:
     void displayMessages();
 
 private:
+    CalendarModel m_calendar{this};
     ClientListModel m_tasks{ClientListKind::Tasks, this};
     ClientListModel m_reminders{ClientListKind::Reminders, this};
     ClientListModel m_habits{ClientListKind::Habits, this};
@@ -169,9 +210,15 @@ private:
     ClientListModel m_routes{ClientListKind::Routes, this};
     core::ClientConnectionState m_state{core::ClientConnectionState::Disconnected};
     bool m_hasSnapshot{false};
+    bool m_plannerStorageAvailable{false};
+    QVariantList m_pendingPlannerEntries{};
+    QString m_plannerSyncError{};
+    QString m_reminderDeliveryStatus{};
     int m_attempt{0};
     int m_retryDelayMs{0};
     std::uint64_t m_sessionRevision{1};
+    std::uint64_t m_serverDataRevision{1};
+    QString m_serverInstance{};
     std::uint64_t m_viewRevision{0};
     std::int64_t m_mainChat{};
     std::int64_t m_selectedChat{};
@@ -188,6 +235,5 @@ private:
 };
 } // namespace msa::ui
 
-Q_DECLARE_METATYPE(msa::core::ClientReadRequest)
 Q_DECLARE_METATYPE(msa::core::ClientAction)
 Q_DECLARE_METATYPE(msa::core::ClientPlannerAction)

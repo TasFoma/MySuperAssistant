@@ -52,8 +52,8 @@ void finishPlanner(ui::ClientModels& models, const std::optional<core::ClientAct
 }
 } // namespace
 
-ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& models, QObject* parent) :
-    QObject{parent}, m_client{client}, m_models{models}
+ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& models, QObject* parent, OfflinePlanner* planner) :
+    QObject{parent}, m_client{client}, m_models{models}, m_planner{planner}
 {
     connect(&client, &infra::TcpClient::stateChanged, this, [this](infra::TcpClientState) { updateState(); });
     connect(&client, &infra::TcpClient::connectionAttempt, this,
@@ -74,16 +74,20 @@ ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& m
     connect(&client, &infra::TcpClient::connectionError, this,
             [this](const QString&, const QString& message) { m_models.setError(message); });
     connect(&client, &infra::TcpClient::ready, this,
-            [this](infra::TcpClientServerInfo, const QJsonObject& snapshot)
+            [this](infra::TcpClientServerInfo info, const QJsonObject& snapshot)
             {
                 try
                 {
                     const auto decoded = infra::ClientProtocol::decode({}, snapshot);
+                    m_models.setServerInstance(info.instanceId);
                     if (!m_models.applyResult(decoded, m_models.sessionRevision(), m_models.viewRevision()))
                     {
                         return;
                     }
+                    m_syncBlocked = false;
+                    cachePlanner({}, snapshot);
                     m_models.refresh();
+                    syncPlanner();
                 }
                 catch (const std::exception&)
                 {
@@ -95,6 +99,17 @@ ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& m
             [this](core::ClientReadRequest request, quint64 session, quint64 view) { read(request, session, view); });
     connect(&models, &ui::ClientModels::actionRequested, this,
             [this](const core::ClientAction& action) { act(action); });
+    if (m_planner)
+    {
+        connect(m_planner, &OfflinePlanner::syncRequested, this, [this]()
+        {
+            m_syncBlocked = false;
+            QTimer::singleShot(0, this, [this]() { syncPlanner(); });
+        });
+        m_syncTimer.setInterval(5000);
+        connect(&m_syncTimer, &QTimer::timeout, this, [this]() { syncPlanner(); });
+        m_syncTimer.start();
+    }
     connect(&client, &infra::TcpClient::responseReceived, this, [this](const auto& value) { response(value); });
     connect(&client, &infra::TcpClient::serverRejected, this,
             [this](const infra::ProtocolFailure& failure)
@@ -105,9 +120,22 @@ ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& m
                     return;
                 }
                 const auto action = found->second.action;
+                const auto syncing = found->second.syncPush || found->second.syncPull;
                 m_pending.erase(found);
-                m_models.setError(failure.message, failure.effect, failure.userMessageId.value_or(QString{}));
-                finishPlanner(m_models, action, false, failure.message, failure.effect);
+                if (syncing && m_planner)
+                {
+                    m_syncBlocked = true;
+                    m_planner->syncError(failure.code == "unknown_method"
+                        ? QString{"Обновите msa_server для обмена локальными записями. На устройстве всё продолжает работать."}
+                        : failure.message);
+                    return;
+                }
+                const auto message = failure.code == "unknown_method"
+                    ? QString{"На сервере установлена прежняя версия. Обновите msa_server для работы с новым календарём. Ввод сохранён."}
+                    : failure.code == "invalid_request" ? QString{"Сервер не принял поля запроса. Проверьте совместимость версий приложения и сервера. Ввод сохранён."}
+                    : failure.message;
+                m_models.setError(message, failure.effect, failure.userMessageId.value_or(QString{}));
+                finishPlanner(m_models, action, false, message, failure.effect);
                 if (action)
                 {
                     queueRefresh();
@@ -122,7 +150,9 @@ ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& m
                     return;
                 }
                 const auto action = found->second.action;
+                const auto syncing = found->second.syncPush || found->second.syncPull;
                 m_pending.erase(found);
+                if (syncing) { m_syncBlocked = true; if (m_planner) { m_planner->syncError(failure.message); } return; }
                 m_models.setError(failure.message, failure.effect);
                 finishPlanner(m_models, action, false, failure.message, failure.effect);
             });
@@ -133,12 +163,13 @@ ClientController::ClientController(infra::TcpClient& client, ui::ClientModels& m
 
 void ClientController::stop()
 {
+    m_syncTimer.stop();
     const auto pending = std::move(m_pending);
     m_pending.clear();
     for (const auto& entry : pending)
     {
         const auto& context = entry.second;
-        if (!context.action)
+        if (!context.action || context.syncPush || context.syncPull)
         {
             continue;
         }
@@ -210,6 +241,15 @@ void ClientController::response(const infra::ProtocolSuccess& response)
     }
     try
     {
+        if ((context.syncPush || context.syncPull) && m_planner)
+        {
+            if (context.syncPush) { m_planner->accept(response.result); }
+            else { m_planner->merge(response.result); }
+            m_planner->syncError({});
+            if (context.syncPush || response.result["has_more"].toBool())
+            { QTimer::singleShot(0, this, [this]() { syncPlanner(); }); }
+            return;
+        }
         if (context.read)
         {
             if (m_sequences[context.key] != context.sequence)
@@ -217,7 +257,10 @@ void ClientController::response(const infra::ProtocolSuccess& response)
                 return;
             }
             const auto result = infra::ClientProtocol::decode(*context.read, response.result);
-            static_cast<void>(m_models.applyResult(result, context.session, context.view));
+            if (m_models.applyResult(result, context.session, context.view))
+            {
+                cachePlanner(*context.read, response.result);
+            }
         }
         else
         {
@@ -254,5 +297,33 @@ void ClientController::queueRefresh()
                            m_refreshQueued = false;
                            m_models.refresh();
                        });
+}
+
+void ClientController::cachePlanner(const core::ClientReadRequest& request, const QJsonObject& result)
+{
+    try { static_cast<void>(request); static_cast<void>(result); }
+    catch (const std::exception&) { m_models.setError("Не удалось сохранить последний снимок планировщика на устройстве."); }
+}
+void ClientController::syncPlanner()
+{
+    if (!m_planner || !m_planner->available() || !m_models.online() || m_syncBlocked) { return; }
+    for (const auto& entry : m_pending) { if (entry.second.syncPush || entry.second.syncPull) { return; } }
+    try
+    {
+        const auto operation = m_planner->pending();
+        const auto pushing = !operation.isEmpty();
+        const auto requestId = m_client.sendRequest(pushing ? "planner.sync.push" : "planner.sync.pull",
+            pushing ? operation : m_planner->pullRequest());
+        Context context;
+        context.session = m_models.sessionRevision();
+        context.syncPush = pushing;
+        context.syncPull = !pushing;
+        m_pending.emplace(requestId, std::move(context));
+    }
+    catch (const std::exception&)
+    {
+        m_syncBlocked = true;
+        m_planner->syncError("Не удалось начать обмен. Местные записи и действия доступны.");
+    }
 }
 } // namespace msa::client

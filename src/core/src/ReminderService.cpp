@@ -162,8 +162,18 @@ PlaceCheckResult ReminderService::checkNearPlace(GeoCoordinates position)
 
 void ReminderService::skipMissedOnStartup()
 {
+    std::vector<std::int64_t> identifiers;
+    for (const auto& reminder : m_repository.all())
+    { identifiers.push_back(std::visit([](const auto& item) { return item.identifier; }, reminder)); }
+    skipMissedOnStartup(identifiers);
+}
+void ReminderService::skipMissedOnStartup(const std::vector<std::int64_t>& identifiers)
+{
     const auto now = m_clock.now();
-    for (auto reminder : m_repository.all()) {
+    for (const auto identifier : identifiers) {
+        const auto found = m_repository.find(identifier);
+        if (!found) { continue; }
+        auto reminder = *found;
         auto* timed = std::get_if<TimedReminder>(&reminder);
         if (timed == nullptr || timed->status != ReminderStatus::Pending || timed->dueAt >= now) {
             continue;
@@ -175,9 +185,20 @@ void ReminderService::skipMissedOnStartup()
 
 std::vector<Reminder> ReminderService::checkDue()
 {
+    std::vector<std::int64_t> identifiers;
+    for (const auto& reminder : m_repository.all())
+    { identifiers.push_back(std::visit([](const auto& item) { return item.identifier; }, reminder)); }
+
+    return checkDue(identifiers);
+}
+std::vector<Reminder> ReminderService::checkDue(const std::vector<std::int64_t>& identifiers)
+{
     const auto now = m_clock.now();
     std::vector<Reminder> due;
-    for (auto reminder : m_repository.all()) {
+    for (const auto identifier : identifiers) {
+        const auto found = m_repository.find(identifier);
+        if (!found) { continue; }
+        auto reminder = *found;
         const Reminder original = reminder;
         if (auto* timed = std::get_if<TimedReminder>(&reminder)) {
             if (timed->status != ReminderStatus::Pending || timed->dueAt > now) {

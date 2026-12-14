@@ -42,7 +42,8 @@ Rectangle {
             statusText: root.client.statusText
             online: root.client.online
             reconnectAvailable: root.client.reconnectAvailable
-            staleData: !root.client.online && (root.client.tasks.count > 0 || root.client.messages.count > 0)
+            staleData: !root.client.online && !(root.mobile.page === MobileState.Plans && root.client.plannerActionsEnabled)
+                && (root.client.tasks.count > 0 || root.client.messages.count > 0)
             onReconnectRequested: root.client.reconnect()
         }
         ErrorBanner {
@@ -66,6 +67,10 @@ Rectangle {
             }
             MobilePlansScreen {
                 anchors.fill: parent
+                safeTop: root.safeTop
+                safeBottom: root.safeBottom
+                safeLeft: root.safeLeft
+                safeRight: root.safeRight
                 visible: root.mobile.page === MobileState.Plans
                 client: root.client
                 mobile: root.mobile

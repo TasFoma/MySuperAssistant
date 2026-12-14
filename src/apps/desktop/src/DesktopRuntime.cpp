@@ -63,6 +63,7 @@ void DesktopRuntime::start()
     m_started = true;
     m_sport.start();
     m_preferences.load();
+    m_offlinePlanner.configure(m_state.preferences());
     m_audioDevices.restore();
     m_music.restore();
     m_voice.restore();
@@ -131,7 +132,8 @@ void DesktopRuntime::connectSaved()
                                                   QString::fromStdString(preferences.token), m_options.connectTimeout,
                                                   m_options.responseTimeout, m_options.initialReconnectDelay,
                                                   m_options.maximumReconnectDelay});
-        m_controller.emplace(*m_client, m_models, this);
+        m_offlinePlanner.configure(preferences);
+        m_controller.emplace(*m_client, m_models, this, &m_offlinePlanner);
         m_activePreferences = preferences;
         m_client->connectToServer();
     }

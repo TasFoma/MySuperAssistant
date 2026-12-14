@@ -103,8 +103,8 @@ TEST_F(SqliteReminderRepositoryTest, UpgradesVersionNineWithoutChangingEventsAnd
     migrations.resize(8);
     {
         SqliteDatabase database{path(), migrations};
-        SqliteEventRepository events{database};
-        ASSERT_GT(events.add({.title = "Событие", .date = std::chrono::year{2026} / 11 / 6}), 0);
+        // Подготавливаем именно прежнюю схему без новых колонок текущего репозитория.
+        database.execute("INSERT INTO events(title, year, month, day, description, repeat) VALUES ('Событие', 2026, 11, 6, '', 0)");
     }
     SqliteDatabase database{path(), sqliteMigrations()};
     EXPECT_EQ(database.schemaVersion(), sqliteMigrations().back().version);

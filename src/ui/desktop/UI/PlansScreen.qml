@@ -18,6 +18,7 @@ Item {
             title: "Планы"
             description: "Меньше суеты, больше ясности"
         }
+        PlannerQueuePanel { Layout.fillWidth: true; client: root.client }
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spaceSmall
@@ -55,7 +56,7 @@ Item {
                     AppButton {
                         text: "Добавить задачу"
                         objectName: "newTaskButton"
-                        enabled: root.client.serverActionsEnabled
+                        enabled: root.client.plannerCreationEnabled
                         onClicked: root.desktop.planner.newTask()
                     }
                     EmptyState {
@@ -76,14 +77,14 @@ Item {
                                 title: task.model.title
                                 done: task.model.done
                                 dueText: task.model.detailsText
-                                actionsEnabled: root.client.serverActionsEnabled
+                                actionsEnabled: root.client.plannerActionsEnabled
                                 stale: root.client.tasks.stale
                                 onDoneRequested: function (identifier, done) {
                                     root.client.setTaskDone(identifier, done);
                                 }
                             }
                             RecordActions {
-                                actionsEnabled: root.client.serverActionsEnabled
+                                actionsEnabled: root.client.plannerActionsEnabled
                                 onEditRequested: root.desktop.planner.editTask(task.model.identifier)
                                 onDeleteRequested: root.desktop.planner.deleteTask(task.model.identifier)
                             }
@@ -91,77 +92,12 @@ Item {
                     }
                 }
             }
-            Controls.ScrollView {
-                id: calendarScroll
+            CalendarPanel {
                 objectName: "calendarSection"
                 anchors.fill: parent
                 visible: root.desktop.planSection === DesktopState.Calendar
-                clip: true
-                contentWidth: availableWidth
-                ColumnLayout {
-                    width: calendarScroll.availableWidth
-                    spacing: Theme.spaceLarge
-                    SectionHeader {
-                        Layout.fillWidth: true
-                        title: "Календарь"
-                        description: "События сегодня и выбранного дня"
-                    }
-                    AppButton {
-                        text: "Добавить событие"
-                        objectName: "newEventButton"
-                        enabled: root.client.serverActionsEnabled
-                        onClicked: root.desktop.planner.newEvent()
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        AppTextField {
-                            id: date
-                            objectName: "calendarDate"
-                            Layout.fillWidth: true
-                            placeholderText: "ГГГГ-ММ-ДД"
-                        }
-                        AppButton {
-                            text: "Показать день"
-                            enabled: root.client.serverActionsEnabled
-                            onClicked: root.desktop.showCalendarDay(date.text)
-                        }
-                    }
-                    SectionHeader {
-                        Layout.fillWidth: true
-                        title: "Сегодня"
-                    }
-                    Repeater {
-                        model: root.client.eventsToday
-                        EventRecord {
-                            required property var model
-                            Layout.fillWidth: true
-                            eventData: model
-                            editor: root.desktop.planner
-                            actionsEnabled: root.client.serverActionsEnabled
-                            stale: root.client.eventsToday.stale
-                        }
-                    }
-                    SectionHeader {
-                        Layout.fillWidth: true
-                        title: "Выбранный день"
-                    }
-                    EmptyState {
-                        Layout.fillWidth: true
-                        visible: root.client.calendarEvents.count === 0
-                        title: "Нет загруженных событий"
-                    }
-                    Repeater {
-                        model: root.client.calendarEvents
-                        EventRecord {
-                            required property var model
-                            Layout.fillWidth: true
-                            eventData: model
-                            editor: root.desktop.planner
-                            actionsEnabled: root.client.serverActionsEnabled
-                            stale: root.client.calendarEvents.stale
-                        }
-                    }
-                }
+                client: root.client
+                editor: root.desktop.planner
             }
             Controls.ScrollView {
                 id: habitsScroll
@@ -180,7 +116,7 @@ Item {
                     AppButton {
                         text: "Добавить привычку"
                         objectName: "newHabitButton"
-                        enabled: root.client.serverActionsEnabled
+                        enabled: root.client.plannerCreationEnabled
                         onClicked: root.desktop.planner.newHabit()
                     }
                     EmptyState {
@@ -205,7 +141,7 @@ Item {
                             }
                             RecordActions {
                                 primaryText: "Отметить"
-                                actionsEnabled: root.client.serverActionsEnabled
+                                actionsEnabled: root.client.plannerActionsEnabled
                                 onEditRequested: root.desktop.planner.recordHabit(habit.model.identifier)
                                 onDeleteRequested: root.desktop.planner.deleteHabit(habit.model.identifier)
                             }

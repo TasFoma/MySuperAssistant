@@ -46,13 +46,16 @@ int main(int argc, char* argv[])
     parser.addHelpOption();
     const QCommandLineOption config{"config", "Путь к JSON-файлу настроек.", "path"};
     parser.addOption(config);
+    const QCommandLineOption upgrade{"upgrade-database", "Явно разрешить обновление схемы существующей БД после резервного копирования."};
+    parser.addOption(upgrade);
     parser.process(application);
     if (!parser.isSet(config) || !parser.positionalArguments().isEmpty()) {
         qCritical("Укажите файл настроек: msa_server --config <path>");
         return 1;
     }
     try {
-        const auto settings = msa::server::readServerSettings(parser.value(config));
+        auto settings = msa::server::readServerSettings(parser.value(config));
+        settings.allowDatabaseUpgrade = parser.isSet(upgrade);
         const ServerClock clock{QTimeZone{settings.timeZone.toUtf8()}};
         msa::server::NetworkServices network{settings};
         msa::server::ServerRuntime server{settings, clock,
@@ -65,7 +68,7 @@ int main(int argc, char* argv[])
 
         return application.exec();
     } catch (const std::exception&) {
-        qCritical("Не удалось запустить сервер. Проверьте настройки, доступность файла БД и версию схемы.");
+        qCritical("Не удалось запустить сервер. Проверьте настройки, доступность файла БД и версию схемы. Обновление существующей БД требует резервной копии и --upgrade-database.");
         return 1;
     }
 }

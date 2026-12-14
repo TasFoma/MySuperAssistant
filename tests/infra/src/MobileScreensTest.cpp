@@ -258,6 +258,7 @@ TEST_F(MobileScreensTest, PlannerTabsReuseFormsAndRenderAtPhoneWidths)
                                 : key == "habits"   ? "mobileNewHabit"
                                                     : "mobileNewReminder";
             activate(item(QString::fromLatin1(button)));
+            if (key == "calendar") { activate(item("calendarCreateEvent")); }
             EXPECT_TRUE(m_state.planner()->active());
             activate(item("plannerCancelButton"));
             EXPECT_FALSE(m_state.planner()->active());

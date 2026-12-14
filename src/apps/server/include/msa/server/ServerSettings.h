@@ -24,6 +24,8 @@ struct ServerSettings {
     QString timeZone{};
     /// @brief Разрешённый абсолютный путь к SQLite, каталог должен существовать.
     QString databasePath{};
+    /// @brief Явное разрешение CLI на обновление существующей схемы после резервного копирования.
+    bool allowDatabaseUpgrade{false};
     /// @brief Общий бюджет кодовых точек, не токенов модели.
     std::size_t contextMaxChars{};
     /// @brief Период проверок сроков в миллисекундах.

@@ -1,5 +1,7 @@
 #include "FakeClock.h"
 #include "msa/client/ClientController.h"
+#include "msa/infra/CalendarCodec.h"
+#include "msa/infra/ClientProtocol.h"
 #include "msa/infra/ProtocolPayload.h"
 #include "msa/infra/SqliteSchema.h"
 #include "msa/infra/TcpClient.h"
@@ -200,6 +202,80 @@ void ServerRuntimeTest::sql(const QString& statement)
 {
     infra::SqliteDatabase database{m_settings.databasePath, infra::sqliteMigrations()};
     database.execute(statement);
+}
+
+TEST_F(ServerRuntimeTest, OfflinePlannerReplaysLostAcknowledgementAfterServerRestartWithoutDuplicates)
+{
+    const auto path = m_directory.filePath("planner.local.sqlite");
+    const core::ClientPreferences preferences{"127.0.0.1", m_server->port(), "test-token", false};
+    {
+        infra::SqlitePlannerOutbox old{path};
+        const auto operation = old.enqueue("unconfigured", core::ClientSaveTask{std::nullopt, "Офлайн задача"});
+        const auto entry = old.entries("unconfigured").front();
+        static_cast<void>(result("planner.create", {{"operation_id", operation}, {"method", entry.request.method}, {"params", entry.request.params}}));
+    }
+    m_client.abort(); m_server.reset();
+    m_settings.port = preferences.port;
+    m_server = std::make_unique<ServerRuntime>(m_settings, m_clock,
+        ExternalServices{m_external, m_external, m_external, m_external, m_external, "test-source"});
+    ASSERT_TRUE(m_server->start());
+    ui::ClientModels models;
+    client::OfflinePlanner offline{models, path};
+    offline.configure(preferences);
+    EXPECT_EQ(models.tasks()->count(), 1);
+    infra::TcpClient client{{"127.0.0.1", m_server->port(), "test-token", std::chrono::milliseconds{kWaitMs}, std::chrono::milliseconds{kWaitMs}}};
+    client::ClientController controller{client, models, nullptr, &offline};
+    client.connectToServer();
+    ASSERT_TRUE(waitUntil([&models]() { return models.online() && models.pendingPlannerEntries().empty(); }));
+    connectClient(m_client, m_server->port());
+    EXPECT_EQ(result("get_all")["tasks"].toArray().size(), 1);
+    EXPECT_EQ(models.tasks()->count(), 1);
+    EXPECT_TRUE(offline.pending().empty());
+    controller.stop();
+}
+
+TEST_F(ServerRuntimeTest, LocalTaskCreatedAndCompletedOnDesktopAppearsCompletedOnPhone)
+{
+    const core::ClientPreferences preferences{"127.0.0.1", m_server->port(), "test-token", false};
+    ui::ClientModels desktop;
+    ui::ClientModels phone;
+    client::OfflinePlanner first{desktop, m_directory.filePath("desktop.sqlite")};
+    client::OfflinePlanner second{phone, m_directory.filePath("phone.sqlite")};
+    first.configure(preferences); second.configure(preferences);
+    ASSERT_TRUE(desktop.submitPlannerAction(core::ClientSaveTask{std::nullopt, "Задача с компьютера"}));
+    ASSERT_EQ(desktop.tasks()->count(), 1);
+    const auto identifier = desktop.tasks()->data(desktop.tasks()->index(0), desktop.tasks()->roleNames().key("identifier")).toString();
+    ASSERT_TRUE(desktop.setTaskDone(identifier, true));
+    infra::TcpClient firstClient{{"127.0.0.1", m_server->port(), "test-token", std::chrono::milliseconds{kWaitMs}, std::chrono::milliseconds{kWaitMs}}};
+    client::ClientController firstController{firstClient, desktop, nullptr, &first};
+    firstClient.connectToServer();
+    ASSERT_TRUE(waitUntil([&desktop]() { return desktop.online() && desktop.pendingPlannerEntries().empty(); }));
+    infra::TcpClient secondClient{{"127.0.0.1", m_server->port(), "test-token", std::chrono::milliseconds{kWaitMs}, std::chrono::milliseconds{kWaitMs}}};
+    client::ClientController secondController{secondClient, phone, nullptr, &second};
+    secondClient.connectToServer();
+    ASSERT_TRUE(waitUntil([&phone]() { return phone.tasks()->count() == 1; }));
+    const auto row = phone.tasks()->rowByIdentifier("1");
+    EXPECT_EQ(row["title"], "Задача с компьютера"); EXPECT_TRUE(row["done"].toBool());
+    EXPECT_EQ(desktop.tasks()->rowByIdentifier(identifier)["done"], true);
+    firstController.stop(); secondController.stop();
+}
+
+TEST_F(ServerRuntimeTest, PlannerCreationRejectsPayloadReuseAndRollsBackValidationFailure)
+{
+    const QJsonObject params{{"title", "Первая задача"}, {"due_date", QJsonValue::Null}, {"priority", "Normal"}};
+    QJsonObject envelope{{"operation_id", "same-operation"}, {"method", "task.create"}, {"params", params}};
+    const auto first = result("planner.create", envelope);
+    EXPECT_EQ(result("planner.create", envelope), first);
+    auto different = params;
+    different["title"] = "Другая задача";
+    envelope["params"] = different;
+    const auto conflict = call("planner.create", envelope);
+    EXPECT_EQ(conflict["error"].toObject()["code"], "conflict");
+    EXPECT_EQ(result("get_all")["tasks"].toArray().size(), 1);
+    const QJsonObject past{{"operation_id", "past-reminder"}, {"method", "reminder.create"},
+        {"params", QJsonObject{{"kind", "Timed"}, {"title", "Просрочено"}, {"due_at", "2026-01-01T10:00:00"}}}};
+    EXPECT_EQ(call("planner.create", past)["error"].toObject()["code"], "validation_failed");
+    EXPECT_TRUE(result("get_all")["reminders"].toArray().isEmpty());
 }
 
 TEST_F(ServerRuntimeTest, RestoresMainIdentityAndDoesNotPersistPerRequestChatSelection)
@@ -805,6 +881,46 @@ TEST(ServerNetworkTest, RealHttpWorkerKeepsReadRequestsAndReminderChecksAliveAnd
     EXPECT_TRUE(reminderBeforeReply);
     EXPECT_TRUE(std::ranges::any_of(events, [](const auto& event) { return event.value("name") == "reminder.due"; }));
 }
+TEST_F(ServerRuntimeTest, CalendarSeriesReplacementSurvivesRestartAndLegacyUpdatePreservesExceptions)
+{
+    using namespace std::chrono;
+    core::ClientCalendarEdit create{.schedule = {.title = "Тестовый дейлик", .date = year{2030}/1/29,
+        .time = hours{10}, .repeat = core::EventRepeat::Weekly,
+        .timing = {.duration = minutes{30}, .timeZone = "Etc/UTC", .weekdays = (1U << 1) | (1U << 3)}}};
+    auto wire = infra::ClientProtocol::request(core::ClientAction{core::ClientPlannerAction{create}});
+    const auto identifier = result(wire.method, wire.params)["event_id"].toString();
+    ASSERT_FALSE(identifier.isEmpty());
+    auto sprint = create;
+    sprint.identifier = identifier.toLongLong();
+    sprint.scope = core::EventEditScope::One;
+    sprint.originalDate = year{2030}/1/31;
+    sprint.schedule.date = *sprint.originalDate;
+    sprint.schedule.title = "Тестовый спринт";
+    sprint.schedule.time = hours{14};
+    wire = infra::ClientProtocol::request(core::ClientAction{core::ClientPlannerAction{sprint}});
+    EXPECT_EQ(result(wire.method, wire.params)["event_id"], identifier);
+    EXPECT_EQ(result(wire.method, wire.params)["event_id"], identifier);
+    const auto range = result("calendar.range", {{"from", "2030-01-28"}, {"to", "2030-02-04"}});
+    ASSERT_EQ(range["series"].toArray().size(), 1);
+    ASSERT_EQ(range["occurrences"].toArray().size(), 2);
+    const auto replaced = infra::CalendarCodec::readOccurrence(range["occurrences"].toArray().last().toObject());
+    EXPECT_EQ(replaced.event.title, "Тестовый спринт");
+    EXPECT_TRUE(replaced.exception);
+    EXPECT_EQ(replaced.originalDate, year{2030}/1/31);
+    // Прежний клиент по-прежнему получает свой формат и не стирает исключения.
+    EXPECT_EQ(result("event.update", {{"event_id", identifier}, {"title", "Обычная встреча"}, {"date", "2030-01-29"},
+        {"time", "11:00"}, {"description", ""}, {"repeat", "Weekly"}})["event_id"], identifier);
+    m_client.abort();
+    m_server.reset();
+    m_server = std::make_unique<ServerRuntime>(m_settings, m_clock,
+        ExternalServices{m_external, m_external, m_external, m_external, m_external, "test-source"});
+    ASSERT_TRUE(m_server->start());
+    connectClient(m_client, m_server->port());
+    const auto restored = result("calendar.range", {{"from", "2030-01-28"}, {"to", "2030-02-04"}});
+    ASSERT_EQ(restored["occurrences"].toArray().size(), 2);
+    EXPECT_EQ(infra::CalendarCodec::readOccurrence(restored["occurrences"].toArray().last().toObject()).event.title, "Тестовый спринт");
+}
+
 } // namespace
 } // namespace msa::server
 

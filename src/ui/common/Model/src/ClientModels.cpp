@@ -1,6 +1,8 @@
 #include "msa/ui/ClientModels.h"
 
 #include <QDate>
+#include <QDateTime>
+#include <QTimeZone>
 #include <algorithm>
 #include <format>
 #include <limits>
@@ -44,7 +46,9 @@ ClientModels::ClientModels(QObject* parent) : QObject{parent}
 {
     qRegisterMetaType<core::ClientReadRequest>();
     qRegisterMetaType<core::ClientAction>();
+    connect(&m_calendar, &CalendarModel::rangeRequested, this, [this](core::ClientReadRequest request) { requestRead(request); });
 }
+CalendarModel* ClientModels::calendar() { return &m_calendar; }
 ClientListModel* ClientModels::tasks()
 {
     return &m_tasks;
@@ -107,7 +111,8 @@ QString ClientModels::timeZone() const
 }
 QString ClientModels::serverTime() const
 {
-    return m_mainChat > 0 ? QString::fromStdString(std::format("{:%FT%T}", m_serverTime)) : QString{};
+    return m_plannerStorageAvailable || m_mainChat > 0
+        ? QString::fromStdString(std::format("{:%FT%T}", m_serverTime)) : QString{};
 }
 QString ClientModels::errorText() const
 {
@@ -129,6 +134,17 @@ QVariantMap ClientModels::routeStatistics() const
 {
     return m_routeStatistics;
 }
+void ClientModels::setServerInstance(const QString& identifier)
+{
+    if (!m_plannerStorageAvailable && !m_serverInstance.isEmpty() && m_serverInstance != identifier) {
+        ++m_serverDataRevision;
+        m_serverInstance = identifier;
+        emit connectionChanged();
+        return;
+    }
+    m_serverInstance = identifier;
+}
+std::uint64_t ClientModels::serverDataRevision() const { return m_serverDataRevision; }
 std::uint64_t ClientModels::sessionRevision() const
 {
     return m_sessionRevision;
@@ -190,6 +206,7 @@ QString ClientModels::statusText() const
 void ClientModels::setConnectionState(core::ClientConnectionState state, int attempt, int retryDelayMs)
 {
     m_state = state;
+    if (!m_plannerStorageAvailable && state != core::ClientConnectionState::Ready) { m_calendar.setStale(true); }
     m_attempt = attempt;
     m_retryDelayMs = retryDelayMs;
     if (state != core::ClientConnectionState::Ready)
@@ -198,6 +215,7 @@ void ClientModels::setConnectionState(core::ClientConnectionState state, int att
         for (auto* model : {&m_tasks, &m_reminders, &m_habits, &m_eventsToday, &m_calendarEvents, &m_chats, &m_messages,
                             &m_profile, &m_moods, &m_routes})
         {
+            if (m_plannerStorageAvailable && (model == &m_tasks || model == &m_reminders || model == &m_habits || model == &m_eventsToday || model == &m_calendarEvents)) { continue; }
             model->setStale(true);
         }
     }
@@ -206,19 +224,24 @@ void ClientModels::setConnectionState(core::ClientConnectionState state, int att
 void ClientModels::invalidateSession()
 {
     ++m_sessionRevision;
+    if (!m_plannerStorageAvailable) { m_calendar.setStale(true); }
     m_hasSnapshot = false;
     for (auto* model : {&m_tasks, &m_reminders, &m_habits, &m_eventsToday, &m_calendarEvents, &m_chats, &m_messages,
                         &m_profile, &m_moods, &m_routes})
     {
+        if (m_plannerStorageAvailable && (model == &m_tasks || model == &m_reminders || model == &m_habits || model == &m_eventsToday || model == &m_calendarEvents)) { continue; }
         model->setStale(true);
     }
     emit connectionChanged();
 }
 void ClientModels::resetServerData()
 {
+    ++m_serverDataRevision;
+    m_serverInstance.clear();
     invalidateSession();
     ++m_viewRevision;
     m_history.clear();
+    m_calendar.clear();
     m_selectedChat = 0;
     m_mainChat = 0;
     m_timeZone.clear();
@@ -246,6 +269,10 @@ bool ClientModels::applyResult(const core::ClientReadResult& result, std::uint64
     {
         return false;
     }
+    return applyValue(result, view);
+}
+bool ClientModels::applyValue(const core::ClientReadResult& result, std::uint64_t view)
+{
     return std::visit(
         [this, view](const auto& value) -> bool
         {
@@ -261,14 +288,18 @@ bool ClientModels::applyResult(const core::ClientReadResult& result, std::uint64
                 {
                     return false;
                 }
+                if (!m_plannerStorageAvailable)
+                {
                 static_cast<void>(m_tasks.replaceRows(tasks));
                 static_cast<void>(m_reminders.replaceRows(reminders));
                 static_cast<void>(m_habits.replaceRows(habits));
                 static_cast<void>(m_eventsToday.replaceRows(events));
+                }
                 m_mainChat = value.mainChatIdentifier;
-                m_serverTime = value.serverTime;
-                m_timeZone = value.timeZone;
+                if (!m_plannerStorageAvailable) { m_serverTime = value.serverTime; }
+                if (!m_plannerStorageAvailable) { m_timeZone = value.timeZone; }
                 m_hasSnapshot = true;
+                if (!m_plannerStorageAvailable) { m_calendar.setMetadata(value.timeZone, value.serverTime); m_calendar.setTasks(value.tasks); }
                 emit metadataChanged();
                 emit connectionChanged();
                 return true;
@@ -294,6 +325,10 @@ bool ClientModels::applyResult(const core::ClientReadResult& result, std::uint64
                     return false;
                 }
                 return m_calendarEvents.replaceRows(rows(value.events));
+            }
+            else if constexpr (std::is_same_v<ResultType, core::ClientCalendarRange>)
+            {
+                return m_calendar.apply(value);
             }
             else if constexpr (std::is_same_v<ResultType, core::ClientCalendarMonth>)
             {
@@ -403,12 +438,19 @@ bool ClientModels::applyPage(const core::ClientMessagePage& page, std::uint64_t 
 }
 void ClientModels::requestRead(core::ClientReadRequest request)
 {
+    using Kind = core::ClientReadKind;
+    if (m_plannerStorageAvailable && (request.kind == Kind::Snapshot || request.kind == Kind::CalendarRange
+        || request.kind == Kind::CalendarDay || request.kind == Kind::CalendarMonth))
+    {
+        emit localPlannerReadRequested(request);
+        if (request.kind != Kind::Snapshot) { return; }
+    }
     if (online())
     {
-        using Kind = core::ClientReadKind;
         switch (request.kind)
         {
         case Kind::Snapshot:
+            if (m_plannerStorageAvailable) { break; }
             for (auto* model : {&m_tasks, &m_reminders, &m_habits, &m_eventsToday})
             {
                 model->setStale(true);
@@ -431,6 +473,9 @@ void ClientModels::requestRead(core::ClientReadRequest request)
             break;
         case Kind::Routes:
             m_routes.setStale(true);
+            break;
+        case Kind::CalendarRange:
+            m_calendar.setStale(true);
             break;
         case Kind::CalendarMonth:
             break;
@@ -471,6 +516,7 @@ void ClientModels::refresh()
         requestRead({.kind = kind});
     }
     refreshMessages(false);
+    m_calendar.refresh();
     if (m_day)
     {
         requestRead({.kind = core::ClientReadKind::CalendarDay, .date = *m_day});
@@ -521,6 +567,11 @@ bool ClientModels::setTaskDone(const QString& identifier, bool done)
         setError("Задача не найдена.");
         return false;
     }
+    if (m_plannerStorageAvailable)
+    {
+        emit localPlannerActionRequested(core::ClientSetTaskDone{*parsed, done});
+        return true;
+    }
     return submit(core::ClientSetTaskDone{*parsed, done});
 }
 bool ClientModels::sendMessage(const QString& text, const QString& query)
@@ -555,6 +606,12 @@ void ClientModels::reconnect()
 }
 bool ClientModels::submitPlannerAction(core::ClientPlannerAction action)
 {
+    if (m_plannerStorageAvailable)
+    {
+        emit localPlannerActionRequested(core::ClientAction{std::move(action)});
+        return true;
+    }
+
     return submit(std::move(action));
 }
 void ClientModels::finishPlannerAction(const core::ClientPlannerAction& action, bool success, const QString& message,
@@ -577,5 +634,83 @@ void ClientModels::setError(const QString& message, const QString& effect, const
 void ClientModels::clearError()
 {
     setError({});
+}
+
+bool ClientModels::plannerCreationEnabled() const { return m_plannerStorageAvailable || online(); }
+QVariantList ClientModels::pendingPlannerEntries() const { return m_pendingPlannerEntries; }
+void ClientModels::setPlannerQueue(bool available, const std::vector<core::ClientPendingPlannerEntry>& entries)
+{
+    const auto changed = m_plannerStorageAvailable != available;
+    m_plannerStorageAvailable = available;
+    m_pendingPlannerEntries.clear();
+    for (const auto& entry : entries)
+    {
+        m_pendingPlannerEntries.append(QVariantMap{{"synchronized", entry.synchronized}, {"operationId", QString::fromStdString(entry.operationId)},
+            {"title", QString::fromStdString(entry.title)}, {"kind", QString::fromStdString(entry.kind)},
+            {"details", QString::fromStdString(entry.details)}, {"error", QString::fromStdString(entry.error)}});
+    }
+    if (changed) { emit connectionChanged(); }
+    emit plannerQueueChanged();
+}
+void ClientModels::restorePlannerCache(const std::vector<core::ClientReadResult>& results)
+{
+    for (const auto& result : results)
+    {
+        if (const auto* range = std::get_if<core::ClientCalendarRange>(&result)) { m_calendar.restore(*range); }
+        else if (const auto* snapshot = std::get_if<core::ClientSnapshot>(&result))
+        {
+            static_cast<void>(applyValue(result, m_viewRevision));
+            // Снимок устарел, но «Сегодня» и часы календаря должны показывать текущее время.
+            const auto zone = QTimeZone{QByteArray::fromStdString(snapshot->timeZone)};
+            const auto current = zone.isValid() ? QDateTime::currentDateTimeUtc().toTimeZone(zone) : QDateTime::currentDateTime();
+            const auto day = current.date();
+            const auto time = current.time();
+            const auto localDay = std::chrono::year{day.year()} / static_cast<unsigned>(day.month()) / static_cast<unsigned>(day.day());
+            const auto moment = std::chrono::local_seconds{std::chrono::sys_days{localDay}.time_since_epoch()}
+                + std::chrono::hours{time.hour()} + std::chrono::minutes{time.minute()} + std::chrono::seconds{time.second()};
+            m_calendar.setMetadata(snapshot->timeZone, moment);
+            m_calendar.today();
+        }
+    }
+    invalidateSession();
+}
+void ClientModels::retryPlannerSync() { emit plannerRetryRequested(); }
+
+void ClientModels::applyLocalPlanner(const core::ClientSnapshot& snapshot)
+{
+    static_cast<void>(m_tasks.replaceRows(rows(snapshot.tasks)));
+    static_cast<void>(m_reminders.replaceRows(rows(snapshot.reminders)));
+    static_cast<void>(m_habits.replaceRows(rows(snapshot.habits)));
+    static_cast<void>(m_eventsToday.replaceRows(rows(snapshot.eventsToday)));
+    m_serverTime = snapshot.serverTime;
+    m_timeZone = snapshot.timeZone;
+    m_calendar.setMetadata(snapshot.timeZone, snapshot.serverTime);
+    m_calendar.setTasks(snapshot.tasks);
+    m_calendar.setStale(false);
+    emit metadataChanged();
+}
+void ClientModels::applyLocalCalendar(const core::ClientCalendarRange& range)
+{
+    static_cast<void>(m_calendar.apply(range));
+}
+QString ClientModels::plannerSyncError() const { return m_plannerSyncError; }
+QString ClientModels::reminderDeliveryStatus() const { return m_reminderDeliveryStatus; }
+void ClientModels::setPlannerSyncError(const QString& message)
+{
+    if (message == m_plannerSyncError) { return; }
+    m_plannerSyncError = message;
+    emit plannerQueueChanged();
+}
+void ClientModels::setReminderDeliveryStatus(const QString& message)
+{
+    if (message == m_reminderDeliveryStatus) { return; }
+    m_reminderDeliveryStatus = message;
+    emit plannerQueueChanged();
+}
+void ClientModels::resolvePlannerConflict(const QString& uuid, bool keepLocal) { emit plannerConflictRequested(uuid, keepLocal); }
+void ClientModels::enableReminderOnDevice(const QString& identifier, bool enabled)
+{
+    const auto parsed = parsedIdentifier(identifier);
+    if (parsed) { emit reminderDeviceRequested(*parsed, enabled); }
 }
 } // namespace msa::ui

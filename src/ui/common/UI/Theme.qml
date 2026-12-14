@@ -41,6 +41,7 @@ QtObject {
     readonly property int radiusCard: 16
     readonly property int borderWidth: 1
     readonly property int focusWidth: 2
+    readonly property int dropdownMaximumHeight: 320
     readonly property int controlHeight: 48
     readonly property int multilineHeight: 112
     readonly property int indicatorSize: 22
@@ -69,6 +70,27 @@ QtObject {
     readonly property int sportChartHeight: 200
     readonly property int sportChartPointSize: 12
     readonly property int sportChartAxisWidth: 48
+    readonly property var calendarCategoryColors: [accent, progressAccent, success, warning]
+    readonly property var calendarCategorySurfaces: ["#302a43", "#20333c", "#233832", "#383328"]
+    readonly property color calendarTodaySurface: "#1d1b29"
+    readonly property real calendarOtherMonthOpacity: 0.55
+    readonly property int calendarEntryHeight: 76
+    readonly property int calendarTimeGutter: 56
+    readonly property int calendarHourHeight: 48
+    readonly property int calendarMaximumHeaderRows: 2
+    readonly property int calendarMonthRows: 6
+    readonly property int calendarWeekLabelHeight: 20
+    readonly property int calendarMonthMinimumCellHeight: 48
+    readonly property int calendarMonthRichCellHeight: 86
+    readonly property int calendarVisibleLeadMinutes: 120
+    readonly property int calendarAllDayOffset: 38
+    readonly property int calendarMinimumBlockHeight: 30
+    readonly property int calendarDetailsWidth: 480
+    readonly property int calendarCompactFilterWidth: 148
+    readonly property int calendarFilterWidth: 190
+    readonly property int calendarFilterHeight: 40
+    readonly property int calendarHours: 24
+    readonly property int calendarDayMinutes: 1440
     readonly property int calendarColumns: 7
 }
 

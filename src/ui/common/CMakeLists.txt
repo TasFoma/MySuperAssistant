@@ -1,4 +1,10 @@
 add_library(msa_ui_common STATIC
+    Model/include/msa/ui/PlannerDate.h
+    Model/src/PlannerDate.cpp
+    Model/include/msa/ui/DatePickerModel.h
+    Model/src/DatePickerModel.cpp
+    Model/include/msa/ui/CalendarModel.h
+    Model/src/CalendarModel.cpp
     Model/include/msa/ui/SportWorkoutEditor.h
     Model/src/SportWorkoutEditor.cpp
     Model/include/msa/ui/SportFormData.h
@@ -31,6 +37,11 @@ target_link_libraries(msa_ui_common PUBLIC msa_core Qt6::Quick)
 msa_apply_warnings(msa_ui_common)
 
 set(msaCommonQmlFiles
+    UI/AppComboBox.qml
+    UI/DatePickerPopup.qml
+    UI/CalendarTimeline.qml
+    UI/CalendarPanel.qml
+    UI/CalendarEntry.qml
     UI/SportWorkoutPanel.qml
     UI/SportResultsPanel.qml
     UI/SportSeriesChart.qml
@@ -41,6 +52,7 @@ set(msaCommonQmlFiles
     UI/SportFilterBox.qml
     UI/SportLibraryPanel.qml
     UI/PlannerFormDialog.qml
+    UI/PlannerQueuePanel.qml
     UI/MusicPanel.qml
     UI/Theme.qml
     UI/DetailsCard.qml

@@ -73,7 +73,7 @@ bool readOnly(const QString& method)
 {
     return method == "ping" || method == "get_all" || method == "chat.list" || method == "chat.messages"
         || method == "profile.get" || method == "mood.history" || method == "route.history"
-        || method == "calendar.day" || method == "calendar.month" || method == "weather.get";
+        || method == "calendar.day" || method == "calendar.month" || method == "calendar.range" || method == "weather.get";
 }
 
 bool validDuration(std::chrono::milliseconds value)

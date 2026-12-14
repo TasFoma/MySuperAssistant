@@ -32,6 +32,16 @@ struct ClientSaveEvent
     EventRepeat repeat{EventRepeat::None};
     bool operator==(const ClientSaveEvent&) const = default;
 };
+/// @brief Расширенное сохранение или отмена без удаления связанных исключений.
+struct ClientCalendarEdit
+{
+    std::optional<std::int64_t> identifier{};
+    EventSchedule schedule{};
+    EventEditScope scope{EventEditScope::All};
+    std::optional<std::chrono::year_month_day> originalDate{};
+    bool cancel{false};
+    bool operator==(const ClientCalendarEdit&) const = default;
+};
 /// @brief Создание привычки с количественной целью.
 struct ClientCreateHabit
 {
@@ -86,6 +96,6 @@ struct ClientCreatePlaceReminder
 };
 /// @brief Действия форм планировщика без Qt, JSON и сетевого поведения.
 using ClientPlannerAction =
-    std::variant<ClientSaveTask, ClientSaveEvent, ClientCreateHabit, ClientLogHabit, ClientDeleteItem,
+    std::variant<ClientSaveTask, ClientSaveEvent, ClientCalendarEdit, ClientCreateHabit, ClientLogHabit, ClientDeleteItem,
                  ClientCreateTimedReminder, ClientCreateRecurringReminder, ClientCreatePlaceReminder>;
 } // namespace msa::core

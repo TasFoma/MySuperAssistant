@@ -1,6 +1,8 @@
 include(${PROJECT_SOURCE_DIR}/cmake/Pcre2.cmake)
 
 add_library(msa_core STATIC
+    include/msa/core/ReminderScheduler.h
+    src/ReminderScheduler.cpp
     include/msa/core/SportProgramBlueprint.h
     src/SportProgramBlueprint.cpp
     include/msa/core/SportWorkoutRepository.h
@@ -102,6 +104,7 @@ add_library(msa_core STATIC
     include/msa/core/UserProfileRepository.h
     include/msa/core/UserProfileService.h
     src/CalendarService.cpp
+    src/Event.cpp
     src/ChatRepository.cpp
     src/ChatService.cpp
     src/Clock.cpp

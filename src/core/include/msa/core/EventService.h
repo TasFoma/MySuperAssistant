@@ -37,6 +37,13 @@ public:
         const std::string& title, std::chrono::year_month_day date,
         std::optional<std::chrono::minutes> time, const std::string& description,
         EventRepeat repeat);
+    /// @brief Сохраняет расширенную серию; исключения меняются только явной операцией One.
+    [[nodiscard]] EventWriteResult saveEvent(std::optional<std::int64_t> identifier,
+        const EventSchedule& schedule, EventEditScope scope = EventEditScope::All,
+        std::optional<std::chrono::year_month_day> originalDate = {});
+    /// @brief Отменяет одно вхождение, участок с даты или явно всю серию.
+    [[nodiscard]] EventChangeResult cancelEvent(std::int64_t identifier, EventEditScope scope,
+        std::chrono::year_month_day originalDate);
 
 private:
     EventRepository& m_repository;

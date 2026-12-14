@@ -1,5 +1,9 @@
 #include "msa/infra/SqliteEventRepository.h"
 
+#include "msa/infra/CalendarCodec.h"
+
+#include <QJsonDocument>
+
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QString>
@@ -59,6 +63,9 @@ void bindEvent(QSqlQuery& query, const core::Event& item)
     query.addBindValue(item.time ? QVariant::fromValue<qlonglong>(item.time->count()) : QVariant{});
     query.addBindValue(QString::fromStdString(item.description));
     query.addBindValue(static_cast<int>(item.repeat));
+    const auto extended = item.timing != core::EventTiming{} || !item.exceptions.empty() || !item.segments.empty();
+    if (extended) { static_cast<void>(CalendarCodec::readEvent(CalendarCodec::event(item))); }
+    query.addBindValue(extended ? QString::fromUtf8(QJsonDocument{CalendarCodec::event(item)}.toJson(QJsonDocument::Compact)) : QStringLiteral(""));
 }
 
 [[nodiscard]] core::Event readEvent(const QSqlQuery& query)
@@ -81,6 +88,21 @@ void bindEvent(QSqlQuery& query, const core::Event& item)
         throw std::runtime_error{"В SQLite сохранены некорректные поля события"};
     }
 
+    if (!query.value(8).toString().isEmpty()) {
+        const auto document = QJsonDocument::fromJson(query.value(8).toString().toUtf8());
+        if (!document.isObject()) { throw std::runtime_error{"Повреждены расширенные данные календаря"}; }
+        core::Event extended;
+        try { extended = CalendarCodec::readEvent(document.object()); }
+        catch (const std::exception&) { throw std::runtime_error{"Повреждены расширенные правила события в SQLite"}; }
+        // SQL-колонки остаются источником прежних полей; ID нового INSERT назначается SQLite.
+        extended.identifier = item.identifier;
+        auto schedule = core::eventSchedule(item);
+        schedule.timing = extended.timing;
+        core::setEventSchedule(extended, schedule);
+
+        return extended;
+    }
+
     return item;
 }
 
@@ -97,8 +119,8 @@ std::int64_t SqliteEventRepository::add(const core::Event& item)
         throw std::invalid_argument{"Новое событие должно иметь нулевой ID"};
     }
     QSqlQuery query{m_database.connection()};
-    prepare(query, QStringLiteral("INSERT INTO events(title, year, month, day, time_minutes, description, repeat) "
-                                  "VALUES (?, ?, ?, ?, ?, ?, ?)"));
+    prepare(query, QStringLiteral("INSERT INTO events(title, year, month, day, time_minutes, description, repeat, calendar_json) "
+                                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
     bindEvent(query, item);
     execute(query);
 
@@ -108,7 +130,7 @@ std::int64_t SqliteEventRepository::add(const core::Event& item)
 std::optional<core::Event> SqliteEventRepository::find(std::int64_t identifier) const
 {
     QSqlQuery query{m_database.connection()};
-    prepare(query, QStringLiteral("SELECT identifier, title, year, month, day, time_minutes, description, repeat "
+    prepare(query, QStringLiteral("SELECT identifier, title, year, month, day, time_minutes, description, repeat, calendar_json "
                                   "FROM events WHERE identifier = ?"));
     query.addBindValue(QVariant::fromValue<qlonglong>(identifier));
     execute(query);
@@ -122,7 +144,7 @@ std::optional<core::Event> SqliteEventRepository::find(std::int64_t identifier) 
 std::vector<core::Event> SqliteEventRepository::all() const
 {
     QSqlQuery query{m_database.connection()};
-    prepare(query, QStringLiteral("SELECT identifier, title, year, month, day, time_minutes, description, repeat "
+    prepare(query, QStringLiteral("SELECT identifier, title, year, month, day, time_minutes, description, repeat, calendar_json "
                                   "FROM events"));
     execute(query);
     std::vector<core::Event> result;
@@ -137,7 +159,7 @@ bool SqliteEventRepository::update(const core::Event& item)
 {
     QSqlQuery query{m_database.connection()};
     prepare(query, QStringLiteral("UPDATE events SET title = ?, year = ?, month = ?, day = ?, time_minutes = ?, "
-                                  "description = ?, repeat = ? WHERE identifier = ?"));
+                                  "description = ?, repeat = ?, calendar_json = ? WHERE identifier = ?"));
     bindEvent(query, item);
     query.addBindValue(QVariant::fromValue<qlonglong>(item.identifier));
     execute(query);

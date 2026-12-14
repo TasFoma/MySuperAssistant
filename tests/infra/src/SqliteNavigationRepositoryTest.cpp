@@ -61,7 +61,7 @@ TEST(SqliteNavigationRepositoryTest, UpgradesVersionElevenAndPreservesExistingRe
         identifier = reminders.add(core::PlaceReminder{.title = "Хлеб", .place = "Магазин"});
     }
     SqliteDatabase database{path, sqliteMigrations()};
-    EXPECT_EQ(database.schemaVersion(), 13);
+    EXPECT_EQ(database.schemaVersion(), sqliteMigrations().back().version);
     SqliteReminderRepository reminders{database};
     ASSERT_TRUE(reminders.find(identifier));
     EXPECT_EQ(std::get<core::PlaceReminder>(*reminders.find(identifier)).title, "Хлеб");

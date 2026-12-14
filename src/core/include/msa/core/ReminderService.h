@@ -49,10 +49,14 @@ public:
     /// @brief При запуске помечает прошлые однократные записи Missed без уведомления.
     /// Вызывать перед первой checkDue после загрузки хранилища; повторяющиеся не меняет.
     void skipMissedOnStartup();
+    /// @brief Помечает пропущенными только выбранные постановки; остальные исполняет другое устройство.
+    void skipMissedOnStartup(const std::vector<std::int64_t>& identifiers);
     /// @brief Возвращает сработавшие записи со старым dueAt после сохранения их состояния.
     /// Однократные становятся Fired, повторяющиеся переносятся на сейчас + интервал.
     /// Порядок не определён; геонапоминания не обрабатываются. Ошибки хранилища пробрасываются.
     [[nodiscard]] std::vector<Reminder> checkDue();
+    /// @brief Обрабатывает только выбранные локальные постановки; пустой список ничего не доставляет.
+    [[nodiscard]] std::vector<Reminder> checkDue(const std::vector<std::int64_t>& identifiers);
 
 private:
     const Clock& m_clock;

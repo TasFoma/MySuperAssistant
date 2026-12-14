@@ -7,6 +7,8 @@
 #include "msa/ui/ClientModels.h"
 #include "msa/ui/MobileState.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QObject>
 #include <QString>
 
@@ -52,6 +54,8 @@ private:
     MobileRuntimeOptions m_options;
     ui::ClientModels m_models{this};
     ui::MobileState m_state{m_models, this};
+    client::OfflinePlanner m_offlinePlanner{m_models,
+        QFileInfo{m_options.clientSettingsPath}.absoluteDir().filePath("planner.local.sqlite"), this, true};
     std::optional<infra::TcpClient> m_client{};
     std::optional<client::ClientController> m_controller{};
     std::optional<core::ClientPreferences> m_activePreferences{};

@@ -189,6 +189,7 @@ TEST_F(DesktopScreensTest, EachPlannerTabOpensExistingFormAndCancelNeverWrites)
         EXPECT_TRUE(button->isVisible());
         EXPECT_TRUE(button->isEnabled());
         activate(button);
+        if (tab.section == PlanSection::Calendar) { activate(item("calendarCreateEvent")); }
         EXPECT_TRUE(m_state.planner()->active());
         activate(item("plannerCancelButton"));
         EXPECT_FALSE(m_state.planner()->active());

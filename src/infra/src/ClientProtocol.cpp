@@ -1,5 +1,7 @@
 #include "msa/infra/ClientProtocol.h"
 
+#include "msa/infra/CalendarCodec.h"
+
 #include "msa/infra/ProtocolCodec.h"
 #include "msa/infra/ProtocolPayload.h"
 #include "msa/infra/detail/ClientPlannerProtocol.h"
@@ -289,10 +291,15 @@ template <typename Parser> auto array(const QJsonValue& value, Parser parser)
     require(value.isArray());
     std::vector<ItemType> result;
     std::set<std::int64_t> identifiers;
+    std::set<std::pair<std::int64_t, std::chrono::year_month_day>> occurrences;
     for (const auto& entry : value.toArray())
     {
         auto parsed = parser(object(entry));
-        require(identifiers.insert(itemId(parsed)).second);
+        if constexpr (std::is_same_v<ItemType, core::CalendarOccurrence>) {
+            require(occurrences.emplace(parsed.event.identifier, parsed.originalDate).second);
+        } else {
+            require(identifiers.insert(itemId(parsed)).second);
+        }
         result.push_back(std::move(parsed));
     }
     return result;
@@ -336,6 +343,8 @@ ClientWireRequest ClientProtocol::request(const core::ClientReadRequest& request
                                                     ? QJsonValue{Payload::identifier(*request.afterMessageIdentifier)}
                                                     : QJsonValue{QJsonValue::Null}},
                            {"limit", request.limit}}});
+    case Kind::CalendarRange:
+        return validated({"calendar.range", {{"from", Payload::date(request.date)}, {"to", Payload::date(request.endDate)}}});
     case Kind::CalendarDay:
         return validated({"calendar.day", {{"date", Payload::date(request.date)}}});
     case Kind::CalendarMonth:
@@ -491,6 +500,22 @@ core::ClientReadResult ClientProtocol::decode(const core::ClientReadRequest& req
         }
         require(result.nextAfterMessageIdentifier == (previous == 0 ? std::nullopt : std::optional{previous}));
         require(!result.hasMore || !result.messages.empty());
+        return result;
+    }
+    case Kind::CalendarRange:
+    {
+        fields(value, {"from", "to", "series", "occurrences"});
+        core::ClientCalendarRange result{date(value["from"]), date(value["to"]),
+            array(value["series"], CalendarCodec::readEvent), array(value["occurrences"], CalendarCodec::readOccurrence)};
+        require(result.from == request.date && result.to == request.endDate);
+        const auto start = std::chrono::local_seconds{std::chrono::sys_days{result.from}.time_since_epoch()};
+        const auto end = std::chrono::local_seconds{std::chrono::sys_days{result.to}.time_since_epoch()};
+        require(end > start && end - start <= std::chrono::days{62});
+        for (const auto& series : result.series) { require(series.identifier > 0); }
+        for (const auto& item : result.occurrences) {
+            require(item.start < end && item.end > start && item.event.identifier > 0
+                && std::ranges::any_of(result.series, [&item](const core::Event& series) { return series.identifier == item.event.identifier; }));
+        }
         return result;
     }
     case Kind::CalendarDay:

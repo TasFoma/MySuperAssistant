@@ -1,4 +1,5 @@
 #include "msa/desktop/DesktopRuntime.h"
+#include "msa/infra/PlatformReminderScheduler.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -19,6 +20,12 @@ Q_IMPORT_QML_PLUGIN(MsaUiDesktopPlugin)
 
 int main(int argc, char* argv[])
 {
+    if (argc == 3 && std::string{argv[1]} == "--planner-worker")
+    {
+        QCoreApplication worker{argc, argv};
+        QCoreApplication::setApplicationName("MySuperAssistant");
+        return msa::infra::runPlannerReminderWorker(worker.arguments().at(2).toStdString());
+    }
     QGuiApplication application{argc, argv};
     QCoreApplication::setOrganizationName("MySuperAssistant");
     QCoreApplication::setApplicationName("msa_desktop");

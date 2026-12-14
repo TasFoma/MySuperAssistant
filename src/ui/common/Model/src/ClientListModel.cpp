@@ -1,5 +1,7 @@
 #include "msa/ui/ClientListModel.h"
 
+#include "msa/ui/PlannerDate.h"
+
 #include <QDate>
 #include <QLocale>
 #include <QStringList>
@@ -59,7 +61,7 @@ QVariantMap row(const core::Task& value)
             {"priority", enumText(static_cast<int>(value.priority), {"Low", "Normal", "High"})},
             {"done", value.done},
             {"createdAt", moment(value.createdAt)},
-            {"detailsText", (value.dueDate ? date(*value.dueDate) : QString{"Без срока"}) + " · " +
+            {"detailsText", (value.dueDate ? plannerDateDisplay(date(*value.dueDate), {}) : QString{"Без срока"}) + " · " +
                                 enumText(static_cast<int>(value.priority),
                                          {"Низкий приоритет", "Обычный приоритет", "Высокий приоритет"})}};
 }

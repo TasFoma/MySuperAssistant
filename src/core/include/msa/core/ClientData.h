@@ -1,5 +1,6 @@
 #pragma once
 
+#include "msa/core/CalendarService.h"
 #include "msa/core/Chat.h"
 #include "msa/core/ChatMessage.h"
 #include "msa/core/ClientPlannerAction.h"
@@ -59,7 +60,8 @@ enum class ClientReadKind
     CalendarMonth,
     Profile,
     Moods,
-    Routes
+    Routes,
+    CalendarRange
 };
 /// @brief Адрес типизированного чтения; используются только поля выбранного kind.
 struct ClientReadRequest
@@ -71,6 +73,7 @@ struct ClientReadRequest
     std::chrono::year_month_day date{};
     std::chrono::year_month month{};
     int days{14};
+    std::chrono::year_month_day endDate{};
 };
 /// @brief Общая библиотека бесед без общего выбранного экрана.
 struct ClientChatList
@@ -99,6 +102,14 @@ struct ClientCalendarMonth
     std::chrono::year_month month;
     std::vector<unsigned> days;
 };
+/// @brief Диапазон с исходными сериями и вычисленными сервером вхождениями.
+struct ClientCalendarRange
+{
+    std::chrono::year_month_day from{};
+    std::chrono::year_month_day to{};
+    std::vector<Event> series{};
+    std::vector<CalendarOccurrence> occurrences{};
+};
 /// @brief Все версии фактов профиля, включая прежние источники.
 struct ClientProfile
 {
@@ -115,9 +126,19 @@ struct ClientRoutes
     std::vector<RouteCalculation> recent;
     RouteCalculationStatistics statistics;
 };
+/// @brief Локальная запись ожидает сервера; её UUID не является ID серверной сущности.
+struct ClientPendingPlannerEntry
+{
+    bool synchronized{false};
+    std::string operationId;
+    std::string title;
+    std::string kind;
+    std::string details;
+    std::string error;
+};
 /// @brief Проверенный результат чтения без Qt и JSON.
 using ClientReadResult = std::variant<ClientSnapshot, ClientChatList, ClientMessagePage, ClientCalendarDay,
-                                      ClientCalendarMonth, ClientProfile, ClientMoods, ClientRoutes>;
+                                      ClientCalendarMonth, ClientCalendarRange, ClientProfile, ClientMoods, ClientRoutes>;
 
 /// @brief Действие пользователя по установке завершённости задачи.
 struct ClientSetTaskDone

@@ -1,4 +1,7 @@
 add_executable(msa_infra_tests
+    src/OfflinePlannerTest.cpp
+    src/PlannerUsabilityTest.cpp
+    src/CalendarPersistenceTest.cpp
     src/SportContentTest.cpp
     src/SqliteSportStoreTest.cpp
     ../core/src/SportTestData.cpp
@@ -63,7 +66,7 @@ if(WIN32)
     )
 endif()
 gtest_add_tests(TARGET msa_infra_tests
-    SOURCES src/SportContentTest.cpp src/SqliteSportStoreTest.cpp src/AudioDevicesTest.cpp src/MusicPlayerTest.cpp src/PlannerActionsTest.cpp src/ClientPreferencesTest.cpp src/SqliteDatabaseTest.cpp src/SqliteChatRepositoryTest.cpp src/SqliteUserProfileRepositoryTest.cpp
+    SOURCES src/OfflinePlannerTest.cpp src/PlannerUsabilityTest.cpp src/CalendarPersistenceTest.cpp src/SportContentTest.cpp src/SqliteSportStoreTest.cpp src/AudioDevicesTest.cpp src/MusicPlayerTest.cpp src/PlannerActionsTest.cpp src/ClientPreferencesTest.cpp src/SqliteDatabaseTest.cpp src/SqliteChatRepositoryTest.cpp src/SqliteUserProfileRepositoryTest.cpp
     src/SqliteGreetingRepositoryTest.cpp src/SqliteEveningCheckInRepositoryTest.cpp
     src/SqliteEventWarningRepositoryTest.cpp src/SqliteMoodRepositoryTest.cpp src/SqliteTaskRepositoryTest.cpp
     src/SqliteEventRepositoryTest.cpp src/SqliteReminderRepositoryTest.cpp
@@ -76,7 +79,7 @@ if(WIN32)
     )
 endif()
 
-add_executable(msa_ui_tests src/SportPreviousResultTest.cpp src/SportDailyUxTest.cpp src/SportWorkoutFlowTest.cpp src/SportLibraryTest.cpp src/UiTestMain.cpp src/CommonComponentsTest.cpp src/DesktopScreensTest.cpp
+add_executable(msa_ui_tests src/OfflinePlannerUiTest.cpp src/SportPreviousResultTest.cpp src/SportDailyUxTest.cpp src/CalendarScreensTest.cpp src/SportWorkoutFlowTest.cpp src/SportLibraryTest.cpp src/UiTestMain.cpp src/CommonComponentsTest.cpp src/DesktopScreensTest.cpp
     src/DesktopRuntimeTest.cpp src/MobileRuntimeTest.cpp src/MobileScreensTest.cpp ../core/src/FakeClock.cpp)
 target_compile_features(msa_ui_tests PRIVATE cxx_std_20)
 target_link_libraries(msa_ui_tests PRIVATE msa_desktop_support msa_mobile_support msa_ui_desktopplugin msa_ui_commonplugin msa_ui_mobile msa_ui_mobileplugin GTest::gtest)
@@ -89,7 +92,7 @@ qt_add_resources(msa_ui_tests "common_component_tests"
     PREFIX /tests
     FILES qml/CommonComponentsGallery.qml
 )
-gtest_add_tests(TARGET msa_ui_tests SOURCES src/SportPreviousResultTest.cpp src/SportDailyUxTest.cpp src/SportWorkoutFlowTest.cpp src/SportLibraryTest.cpp src/CommonComponentsTest.cpp src/DesktopScreensTest.cpp src/DesktopRuntimeTest.cpp src/MobileRuntimeTest.cpp src/MobileScreensTest.cpp TEST_LIST msaUiTests)
+gtest_add_tests(TARGET msa_ui_tests SOURCES src/OfflinePlannerUiTest.cpp src/SportPreviousResultTest.cpp src/SportDailyUxTest.cpp src/CalendarScreensTest.cpp src/SportWorkoutFlowTest.cpp src/SportLibraryTest.cpp src/CommonComponentsTest.cpp src/DesktopScreensTest.cpp src/DesktopRuntimeTest.cpp src/MobileRuntimeTest.cpp src/MobileScreensTest.cpp TEST_LIST msaUiTests)
 set_tests_properties(${msaUiTests} PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_FORCE_STDERR_LOGGING=1"
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
@@ -100,3 +103,7 @@ if(WIN32)
     )
     set_property(TEST ${msaUiTests} APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts")
 endif()
+
+set_tests_properties(OfflinePlannerTest.CalendarIsCalculatedLocallyAndUnboundWorkspaceSurvivesFirstConfiguration PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+
+set_tests_properties(OfflinePlannerUiTest.DesktopCreatesOfflineAndRestoresAfterRestart OfflinePlannerUiTest.MobileCreatesOfflineAndRestoresAfterRestart PROPERTIES TIMEOUT 40)

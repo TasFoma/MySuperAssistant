@@ -16,6 +16,8 @@
 #include "msa/ui/ClientModels.h"
 #include "msa/ui/DesktopState.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QObject>
 #include <QString>
 
@@ -72,6 +74,8 @@ private:
     VoiceController m_voice;
     infra::AudioDevices m_audioDevices;
     AudioDevicesController m_audioController;
+    client::OfflinePlanner m_offlinePlanner{m_models,
+        QFileInfo{m_options.clientSettingsPath}.absoluteDir().filePath("planner.local.sqlite"), this, true};
     std::optional<infra::TcpClient> m_client{};
     std::optional<client::ClientController> m_controller{};
     std::optional<core::ClientPreferences> m_activePreferences{};

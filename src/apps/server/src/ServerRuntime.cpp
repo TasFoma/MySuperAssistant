@@ -1,7 +1,10 @@
 #include "msa/server/ServerRuntime.h"
 
+#include "msa/infra/CalendarCodec.h"
 #include "msa/infra/ProtocolPayload.h"
 #include "msa/infra/SqliteSchema.h"
+#include "msa/infra/SqliteOperationLedger.h"
+#include "msa/infra/SqlitePlannerReplica.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -165,9 +168,9 @@ QJsonObject saved(const char* name, std::int64_t value)
 
 bool readOnly(const QString& method)
 {
-    return method == "ping" || method == "get_all" || method == "chat.list" || method == "chat.messages"
+    return method == "planner.sync.pull" || method == "ping" || method == "get_all" || method == "chat.list" || method == "chat.messages"
         || method == "profile.get" || method == "mood.history" || method == "route.history"
-        || method == "calendar.day" || method == "calendar.month";
+        || method == "calendar.day" || method == "calendar.month" || method == "calendar.range";
 }
 
 core::ConversationService conversationService(const core::Clock& clock, core::ChatService& chat,
@@ -181,12 +184,12 @@ core::ConversationService conversationService(const core::Clock& clock, core::Ch
 
 ServerRuntime::ServerRuntime(const ServerSettings& settings, const core::Clock& clock, ExternalServices external)
     : m_settings{settings}, m_clock{clock}, m_external{external},
-      m_database{settings.databasePath, infra::sqliteMigrations()}, m_chats{m_database}, m_tasks{m_database},
+      m_database{settings.databasePath, infra::sqliteMigrations(), settings.allowDatabaseUpgrade}, m_chats{m_database}, m_tasks{m_database},
       m_events{m_database}, m_reminders{m_database}, m_habits{m_database}, m_moods{m_database},
       m_profile{m_database}, m_greetings{m_database}, m_checkIns{m_database}, m_warnings{m_database},
       m_cache{m_database}, m_routes{m_database}, m_taskService{clock, m_tasks}, m_eventService{m_events},
       m_reminderService{clock, m_reminders}, m_habitService{clock, m_habits}, m_moodService{clock, m_moods},
-      m_profileService{m_profile}, m_calendar{m_events}, m_daily{clock, m_calendar, m_taskService, m_habitService},
+      m_profileService{m_profile}, m_calendar{m_events, infra::CalendarCodec::projection(settings.timeZone)}, m_daily{clock, m_calendar, m_taskService, m_habitService},
       m_greetingService{clock, m_calendar, m_tasks, m_greetings}, m_checkInService{clock, m_checkIns},
       m_warningService{clock, m_calendar, m_warnings},
       m_geocoder{external.geocoder, m_cache, clock, external.geocodingSourceKey},
@@ -211,7 +214,7 @@ ServerRuntime::~ServerRuntime()
 bool ServerRuntime::start()
 {
     if (m_timer.isActive()) { return false; }
-    m_database.transaction([this]() { m_reminderService.skipMissedOnStartup(); });
+    m_database.transaction([this]() { m_reminderService.skipMissedOnStartup(infra::SqlitePlannerReplica{m_database, m_clock, true, m_settings.timeZone.toStdString()}.serverReminderIdentifiers()); });
     if (!m_transport.listen(m_settings.listenAddress, m_settings.port)) { return false; }
     m_timer.start(m_settings.checkIntervalMs);
     checkDeadlines();
@@ -241,7 +244,30 @@ void ServerRuntime::dispatch(quint64 connectionId, const infra::ProtocolRequest&
             result = read(request);
         } else {
             const QScopedValueRollback<bool> busy{m_busy, true};
-            result = execute(connectionId, request, savedUser);
+            if (request.method == "planner.create")
+            {
+                infra::SqliteOperationLedger ledger{m_database};
+                try
+                {
+                    result = ledger.apply(request.params["operation_id"].toString(), request.params,
+                        [this, connectionId, &request, &savedUser]()
+                        {
+                            return execute(connectionId, {request.requestId, request.params["method"].toString(),
+                                request.params["params"].toObject()}, savedUser);
+                        });
+                }
+                catch (const std::invalid_argument&)
+                {
+                    reject("conflict", "Идентификатор операции уже использован для другой записи.");
+                }
+            }
+            else if (request.method == "planner.sync.push")
+            {
+                infra::SqlitePlannerReplica replica{m_database, m_clock, true, m_settings.timeZone.toStdString()};
+                try { result = replica.push(request.params); changed({"tasks", "events", "habits", "reminders"}); }
+                catch (const std::invalid_argument&) { reject("validation_failed", "Не удалось принять изменение: проверьте версии и привязку базы."); }
+            }
+            else { result = execute(connectionId, request, savedUser); }
         }
         static_cast<void>(m_transport.sendResponse(connectionId, infra::ProtocolSuccess{request.requestId, result}));
     } catch (const Rejection& rejection) {
@@ -258,6 +284,12 @@ QJsonObject ServerRuntime::read(const infra::ProtocolRequest& request)
 {
     const auto& params = request.params;
     const auto& method = request.method;
+    if (method == "planner.sync.pull")
+    {
+        infra::SqlitePlannerReplica replica{m_database, m_clock, true, m_settings.timeZone.toStdString()};
+        try { return replica.pull(params); }
+        catch (const std::invalid_argument&) { reject("conflict", "База сервера изменилась. Местные записи сохранены; требуется проверить привязку."); }
+    }
     if (method == "ping") { return {{"server_time", Payload::localDateTime(m_clock.now())}}; }
     if (method == "get_all") {
         QJsonArray events;
@@ -309,6 +341,18 @@ QJsonObject ServerRuntime::read(const infra::ProtocolRequest& request)
         result["has_more"] = more;
 
         return result;
+    }
+    if (method == "calendar.range") {
+        const auto from = date(params["from"]);
+        const auto to = date(params["to"]);
+        if (to <= from || std::chrono::sys_days{to} - std::chrono::sys_days{from} > std::chrono::days{62}) {
+            reject("validation_failed", "Выберите диапазон от одного до 62 дней.");
+        }
+        QJsonArray series;
+        QJsonArray occurrences;
+        for (const auto& item : m_events.all()) { series.append(infra::CalendarCodec::event(item)); }
+        for (const auto& item : m_calendar.occurrences(from, to)) { occurrences.append(infra::CalendarCodec::occurrence(item)); }
+        return {{"from", params["from"]}, {"to", params["to"]}, {"series", series}, {"occurrences", occurrences}};
     }
     if (method == "calendar.day") {
         const auto requestedDate = date(params.value("date"));
@@ -389,6 +433,29 @@ QJsonObject ServerRuntime::execute(quint64 connectionId, const infra::ProtocolRe
         } else { static_cast<void>(accepted(m_taskService.setTaskDone(taskId, params.value("done").toBool()))); }
         changed({"tasks"});
         return saved("task_id", taskId);
+    }
+    if (method == "calendar.save") {
+        const auto eventId = params["event_id"].isNull() ? std::optional<std::int64_t>{} : std::optional{identifier(params, "event_id")};
+        const auto scopeText = params["scope"].toString();
+        const auto scope = scopeText == "One" ? core::EventEditScope::One
+            : scopeText == "Following" ? core::EventEditScope::Following : core::EventEditScope::All;
+        const auto original = optionalDate(params["original_date"]);
+        std::int64_t savedId{};
+        m_database.transaction([this, &params, &eventId, scope, original, &savedId]() {
+            if (params["cancel"].toBool()) {
+                static_cast<void>(accepted(m_eventService.cancelEvent(*eventId, scope,
+                    original.value_or(std::chrono::year{1970}/1/1))));
+                savedId = *eventId;
+            } else {
+                const auto schedule = infra::CalendarCodec::readSchedule(params["schedule"].toObject());
+                if (const auto error = infra::CalendarCodec::validateTime(schedule, m_settings.timeZone)) {
+                    reject("validation_failed", QString::fromStdString(*error));
+                }
+                savedId = accepted(m_eventService.saveEvent(eventId, schedule, scope, original));
+            }
+        });
+        changed({"events"});
+        return saved("event_id", savedId);
     }
     if (method == "event.create" || method == "event.update") {
         std::int64_t eventId{};
@@ -662,7 +729,7 @@ void ServerRuntime::checkDeadlines()
         std::vector<core::Reminder> reminders;
         std::vector<core::EventWarning> warnings;
         m_database.transaction([this, &reminders, &warnings]() {
-            reminders = m_reminderService.checkDue();
+            reminders = m_reminderService.checkDue(infra::SqlitePlannerReplica{m_database, m_clock, true, m_settings.timeZone.toStdString()}.serverReminderIdentifiers());
             warnings = m_warningService.checkDue();
         });
         for (const auto& reminder : reminders) { reminderDue(reminder); }

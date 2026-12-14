@@ -19,9 +19,10 @@ public:
     /// Базовая версия 1 помечает принадлежность MySuperAssistant без предметных таблиц.
     /// Путь задаёт вызывающий код; пустой путь отклоняется, каталоги не создаются.
     /// Чужая/неизвестная более новая схема отклоняется без её изменения.
+    /// allowUpgradeExisting=false запрещает обновление уже версионированного файла.
     /// Ошибки ввода — invalid_argument, SQL/файла — runtime_error без Qt-исключений.
     explicit SqliteDatabase(const QString& filePath,
-        const std::vector<SqliteMigration>& migrations = {});
+        const std::vector<SqliteMigration>& migrations = {}, bool allowUpgradeExisting = true);
     /// @brief Закрывает и удаляет именованное соединение; все внешние запросы уже уничтожены.
     ~SqliteDatabase() override;
 

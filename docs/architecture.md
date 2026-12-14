@@ -469,3 +469,84 @@ flowchart LR
     Store --> LocalDB[(Схема 5: active, correction_drafts, результаты)]
     Controller -- подтверждение commit --> Editors
 ```
+
+## Календарь с исключениями — 2026-11-24
+
+Расширен существующий путь планировщика, новые слои и зависимости не добавлены.
+
+```mermaid
+flowchart LR
+    UI[CalendarPanel: Desktop и Mobile] --> Model[CalendarModel и PlannerEditor в ui/common]
+    Model --> Client[ClientModels → ClientController]
+    Client --> TCP[calendar.range / calendar.save: протокол v1]
+    TCP --> Server[ServerRuntime]
+    Server --> Rules[EventService / CalendarService: core]
+    Rules --> Repo[EventRepository]
+    Repo --> SQL[SqliteEventRepository: events + calendar_json, схема 14]
+    Server --> Zone[CalendarCodec: Qt IANA / UTC-проекция]
+    Tasks[Существующие Task] --> Model
+```
+
+- `EventTiming/EventException/EventSegment` — правила и исключения в существующем `src/core/include/msa/core/Event.h`.
+- `CalendarService` — расширение вхождений и сохранение прежних чтений, `src/core/src/CalendarService.cpp`.
+- `CalendarCodec` — строгие данные/зоны в `src/infra/src/CalendarCodec.cpp`.
+- `CalendarModel` — навигация, фильтры и геометрия, `src/ui/common/Model/src/CalendarModel.cpp`.
+- `CalendarPanel/CalendarEntry` — общие представления, `src/ui/common/UI/`.
+
+Свои задачи не превращаются в события. Привычки и напоминания сохраняют прежние
+контракты. Миграция 14 добавляет одну колонку, не материализует повторения;
+существующий серверный файл требует явного разрешения CLI на обновление.
+Подробности: [правила](modules/CalendarService.md), [представление](modules/CalendarModel.md),
+[сериализация](modules/CalendarCodec.md).
+
+### Формы планировщика: русская дата и сохранение ввода
+
+- `DatePickerModel` — локальная сетка выбора даты, `src/ui/common/Model/src/DatePickerModel.cpp`.
+- `PlannerDate` — русский/цифровой ввод дат без изменений типов core, `src/ui/common/Model/src/PlannerDate.cpp`.
+- `DatePickerPopup/AppComboBox` — общий календарь выбора и явно оформленные списки, `src/ui/common/UI/`.
+
+Новых слоёв/зависимостей и миграций нет. ClientModels различает обычную ревизию
+подключения и смену адреса/учётных данных/процесса сервера; PlannerEditor сохраняет
+неотправленную форму при обычном переподключении. Неизвестный результат отправки
+по-прежнему не повторяется. ISO остаётся форматом протокола, не требованием к клавиатуре.
+
+## Полноценный локальный планировщик
+
+Решение 83: местная SQLite — источник представления, а TCP доставляет изменения.
+OfflinePlanner в apps/common живёт дольше сетевой сессии, использует существующие
+TaskService/EventService/CalendarService/HabitService/ReminderService из core.
+ServerRuntime использует тот же SqlitePlannerReplica поверх серверных репозиториев.
+UI и core по-прежнему не зависят от infra или друг от друга через транспорт.
+
+```mermaid
+flowchart LR
+    Form[Общие формы и действия ПК / Android] --> LocalApp[apps/common OfflinePlanner]
+    LocalApp --> Rules[Сервисы core]
+    Rules --> SQL[(Местные предметные таблицы)]
+    SQL --> Models[ClientModels / CalendarModel]
+    LocalApp --> Replica[infra SqlitePlannerReplica: UUID, версии, конфликты]
+    Replica --> Transfer[(Неизменяемые отправки и курсор)]
+    Controller[apps/common ClientController] <--> Replica
+    Controller <--> TCP[infra TcpClient]
+    TCP <--> Server[ServerRuntime: push/pull и прежние команды]
+    Server --> Shared[infra SqlitePlannerReplica / SqliteOperationLedger]
+    Shared --> ServerDB[(Серверная SQLite, схема 16)]
+    LocalApp --> Schedule[core ReminderScheduler]
+    Schedule --> Platform[infra/platform: Windows task/toast, Android alarm/receiver]
+```
+
+- [OfflinePlanner](modules/OfflinePlanner.md) — жизненный цикл местного планировщика,
+  переход прежней очереди, обычные списки, постановки и обмен; `src/apps/common/`.
+- SqlitePlannerReplica — предметная копия и версии; `src/infra/include/msa/infra/SqlitePlannerReplica.h`,
+  `src/infra/src/PlannerReplica*.cpp`, `src/infra/src/SqlitePlannerReplica.cpp`.
+- PlannerClock — местное время выбранной зоны; `src/infra/include/msa/infra/PlannerClock.h`.
+- ReminderScheduler — контракт системных постановок; `src/core/include/msa/core/ReminderScheduler.h`.
+- Windows/Android адаптеры — SDK-код только в `src/infra/platform/windows/` и
+  `src/infra/platform/android/`; их исходники/библиотеки выбирает CMake.
+
+Локальная рабочая область содержит только планировщик и метаданные обмена.
+Локальные ID не заменяются серверными. Синхронизация переносит выполненные задачи,
+исходные даты отметок, исключения календаря, удаления и состояния напоминаний.
+Противоречащие версии сохраняются до явного выбора пользователя. Системные часы
+не разрешают конфликты. Сетевой обмен идёт при подключённом приложении; системная
+доставка напоминания может выполняться без процесса UI и без сервера.

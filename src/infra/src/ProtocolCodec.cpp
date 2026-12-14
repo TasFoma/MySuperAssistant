@@ -1,5 +1,7 @@
 #include <msa/infra/ProtocolCodec.h>
 
+#include "msa/infra/CalendarCodec.h"
+
 #include <QDate>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -228,6 +230,11 @@ const QMap<QString, Schema>& methods()
 {
     static const QMap<QString, Schema> catalog{
         {"get_all", {}},
+        {"calendar.range", {{"from", Field::Date}, {"to", Field::Date}}},
+        {"calendar.save", {}},
+        {"planner.create", {}},
+        {"planner.sync.push", {}},
+        {"planner.sync.pull", {}},
         {"ping", {}},
         {"chat.list", {}},
         {"chat.create", {}},
@@ -288,6 +295,42 @@ const QMap<QString, Schema>& methods()
 
 bool validParams(const QString& method, const QJsonObject& params)
 {
+    if (method == "planner.sync.pull")
+    {
+        return exactFields(params, {"database_id", "cursor"}) && params["database_id"].isString()
+            && params["cursor"].isString() && matches(params["cursor"].toString(), "\\A(0|[1-9][0-9]{0,18})\\z");
+    }
+    if (method == "planner.sync.push")
+    {
+        return exactFields(params, {"operation_id", "record", "database_id", "legacy_id", "legacy_operation", "deliver_here", "legacy_base"})
+            && requestIdValid(params["operation_id"]) && params["record"].isObject()
+            && params["database_id"].isString() && params["legacy_id"].isString() && params["legacy_operation"].isString() && params["deliver_here"].isBool() && (params["legacy_base"].isNull() || params["legacy_base"].isObject());
+    }
+    if (method == "planner.create")
+    {
+        if (!exactFields(params, {"operation_id", "method", "params"}) || !requestIdValid(params["operation_id"])
+            || !params["params"].isObject()) { return false; }
+        const auto inner = params["method"].toString();
+        const auto content = params["params"].toObject();
+        if (inner != "task.create" && inner != "event.create" && inner != "calendar.save"
+            && inner != "habit.create" && inner != "reminder.create") { return false; }
+        if (inner == "calendar.save" && !content["event_id"].isNull()) { return false; }
+
+        return validParams(inner, content);
+    }
+    if (method == "calendar.save")
+    {
+        if (!exactFields(params, {"event_id", "schedule", "scope", "original_date", "cancel"})
+            || !validField(params["event_id"], Field::NullableId) || !oneOf(params["scope"], "One|Following|All")
+            || !validField(params["original_date"], Field::NullableDate) || !params["cancel"].isBool()) { return false; }
+        if (params["event_id"].isNull() && (params["cancel"].toBool() || params["scope"] != "All")) { return false; }
+        if (params["scope"] != "All" && params["original_date"].isNull()) { return false; }
+        if (params["cancel"].toBool()) { return params["schedule"].isNull(); }
+        try { static_cast<void>(CalendarCodec::readSchedule(params["schedule"].toObject())); }
+        catch (...) { return false; }
+
+        return true;
+    }
     if (method == "reminder.create")
     {
         const auto kind = params.value("kind");

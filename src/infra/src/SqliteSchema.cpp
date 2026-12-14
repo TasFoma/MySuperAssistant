@@ -1,4 +1,5 @@
 #include "msa/infra/SqliteSchema.h"
+#include "msa/infra/SqlitePlannerReplica.h"
 
 #include <QString>
 
@@ -163,7 +164,12 @@ std::vector<SqliteMigration> sqliteMigrations()
                 "FOREIGN KEY(source, query) REFERENCES geocoding_cache(source, query) ON DELETE CASCADE)")}},
         {.version = 13, .statements = {
             QStringLiteral("CREATE TABLE server_state (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
-                "main_chat_identifier INTEGER NOT NULL REFERENCES chats(identifier))")}}};
+                "main_chat_identifier INTEGER NOT NULL REFERENCES chats(identifier))")}},
+        {.version = 14, .statements = {
+            QStringLiteral("ALTER TABLE events ADD COLUMN calendar_json TEXT NOT NULL DEFAULT ''")}},
+        {.version = 15, .statements = {
+            QStringLiteral("CREATE TABLE planner_operations(operation_id TEXT PRIMARY KEY, payload BLOB NOT NULL, result BLOB NOT NULL)")}},
+        {.version = 16, .statements = plannerReplicaStatements()}};
 }
 
 }  // namespace msa::infra

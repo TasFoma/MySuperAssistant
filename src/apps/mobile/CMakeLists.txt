@@ -31,6 +31,8 @@ if(ANDROID)
     endif()
     configure_file(AndroidManifest.xml
         "${CMAKE_CURRENT_BINARY_DIR}/android-package/AndroidManifest.xml" @ONLY)
+    configure_file("${PROJECT_SOURCE_DIR}/src/infra/platform/android/src/org/mysuperassistant/PlannerAlarmReceiver.java"
+        "${CMAKE_CURRENT_BINARY_DIR}/android-package/src/org/mysuperassistant/PlannerAlarmReceiver.java" COPYONLY)
     set_target_properties(msa_mobile PROPERTIES
         QT_ANDROID_PACKAGE_NAME "${MSA_ANDROID_PACKAGE_ID}"
         QT_ANDROID_APP_NAME "${MSA_ANDROID_APP_LABEL}"

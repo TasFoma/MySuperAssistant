@@ -89,6 +89,7 @@ void MobileRuntime::start()
     m_started = true;
     m_sport.start();
     loadPreferences();
+    m_offlinePlanner.configure(m_state.settings()->preferences());
     if (m_state.settings()->canConnect() && m_state.settings()->autoConnect())
     {
         connectSaved();
@@ -153,7 +154,8 @@ void MobileRuntime::connectSaved()
                                                   QString::fromStdString(preferences.token), m_options.connectTimeout,
                                                   m_options.responseTimeout, m_options.initialReconnectDelay,
                                                   m_options.maximumReconnectDelay});
-        m_controller.emplace(*m_client, m_models, this);
+        m_offlinePlanner.configure(preferences);
+        m_controller.emplace(*m_client, m_models, this, &m_offlinePlanner);
         m_activePreferences = preferences;
         m_client->connectToServer();
     }

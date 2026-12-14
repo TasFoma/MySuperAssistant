@@ -1,5 +1,6 @@
 #include "msa/infra/detail/ClientPlannerProtocol.h"
 
+#include "msa/infra/CalendarCodec.h"
 #include "msa/infra/ProtocolCodec.h"
 #include "msa/infra/ProtocolPayload.h"
 
@@ -69,6 +70,16 @@ ClientWireRequest ClientPlannerProtocol::request(const core::ClientPlannerAction
                 }
                 return {value.identifier ? "event.update" : "event.create", params};
             }
+            else if constexpr (std::is_same_v<ActionType, core::ClientCalendarEdit>)
+            {
+                const QStringList scopes{"One", "Following", "All"};
+                require(static_cast<int>(value.scope) >= 0 && static_cast<int>(value.scope) < scopes.size());
+                return {"calendar.save", {{"event_id", value.identifier ? QJsonValue{Payload::identifier(*value.identifier)} : QJsonValue{QJsonValue::Null}},
+                    {"schedule", value.cancel ? QJsonValue{QJsonValue::Null} : QJsonValue{CalendarCodec::schedule(value.schedule)}},
+                    {"scope", scopes.at(static_cast<int>(value.scope))},
+                    {"original_date", value.originalDate ? QJsonValue{Payload::date(*value.originalDate)} : QJsonValue{QJsonValue::Null}},
+                    {"cancel", value.cancel}}};
+            }
             else if constexpr (std::is_same_v<ActionType, core::ClientCreateHabit>)
             {
                 auto params = Payload::object(core::Habit{1, value.name, value.target, value.unit, value.period});
@@ -120,7 +131,7 @@ void ClientPlannerProtocol::validateResult(const core::ClientPlannerAction& acti
             {
                 checkIdentifier(result, "task_id", value.identifier);
             }
-            else if constexpr (std::is_same_v<ActionType, core::ClientSaveEvent>)
+            else if constexpr ((std::is_same_v<ActionType, core::ClientSaveEvent> || std::is_same_v<ActionType, core::ClientCalendarEdit>))
             {
                 checkIdentifier(result, "event_id", value.identifier);
             }

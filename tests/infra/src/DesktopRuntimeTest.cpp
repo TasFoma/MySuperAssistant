@@ -26,6 +26,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVariant>
+#include <QUuid>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -90,6 +91,10 @@ public:
     msa::core::FakeClock m_clock{kMoment};
     msa::infra::TcpServer m_server{kToken, "Etc/UTC", m_clock};
     QString m_taskTitle;
+    QString m_databaseId{QUuid::createUuid().toString(QUuid::WithoutBraces)};
+    QString m_recordId{QUuid::createUuid().toString(QUuid::WithoutBraces)};
+    int m_replicaVersion{1};
+    QJsonObject m_recordBody{};
     int m_reads{};
     int m_writes{};
     bool m_holdWrite{false};
@@ -114,6 +119,33 @@ LocalServer::LocalServer(QString title) : m_taskTitle{std::move(title)}
                           {"reminders", QJsonArray{}},
                           {"habits", QJsonArray{}},
                           {"events_today", QJsonArray{}}};
+            }
+            else if (request.method == "planner.sync.pull")
+            {
+                if (m_recordBody.empty())
+                {
+                    m_recordBody = msa::infra::ProtocolPayload::object(msa::core::Task{1, m_taskTitle.toStdString(), {}, msa::core::TaskPriority::Normal, false, kMoment});
+                    m_recordBody.remove("id"); m_recordBody["clock"] = "UTC";
+                }
+                const auto changed = request.params["cursor"].toString().toInt() < m_replicaVersion;
+                const QJsonObject record{{"uuid", m_recordId}, {"kind", "task"}, {"version", QString::number(m_replicaVersion)}, {"payload", m_recordBody}};
+                result = {{"database_id", m_databaseId}, {"cursor", QString::number(m_replicaVersion)}, {"has_more", false},
+                    {"records", changed ? QJsonArray{record} : QJsonArray{}}, {"parents", QJsonArray{}}};
+            }
+            else if (request.method == "planner.sync.push")
+            {
+                ++m_writes;
+                if (m_holdWrite) { m_held = std::pair{connection, request.requestId}; return; }
+                auto record = request.params["record"].toObject();
+                m_recordId = record["uuid"].toString();
+                m_recordBody = record["payload"].toObject();
+                ++m_replicaVersion;
+                record.remove("base_version"); record["version"] = QString::number(m_replicaVersion);
+                result = {{"database_id", m_databaseId}, {"requested_uuid", m_recordId}, {"conflict", false}, {"record", record}};
+            }
+            else if (request.method == "chat.send" && m_holdWrite)
+            {
+                ++m_writes; m_held = std::pair{connection, request.requestId}; return;
             }
             else if (request.method == "chat.list")
             {
@@ -250,7 +282,7 @@ TEST_F(DesktopRuntimeTest, SaveDoesNotConnectAndExplicitActionUsesSavedParameter
     settle();
     EXPECT_EQ(server.m_reads, 0);
     runtime.state()->connectToServer();
-    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online(); }));
+    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online() && runtime.models()->tasks()->count() == 1; }));
     EXPECT_EQ(runtime.models()->tasks()->count(), 1);
     const auto revision = runtime.models()->sessionRevision();
     runtime.models()->reconnect();
@@ -260,7 +292,7 @@ TEST_F(DesktopRuntimeTest, SaveDoesNotConnectAndExplicitActionUsesSavedParameter
     runtime.stop();
     runtime.stop();
     EXPECT_FALSE(runtime.models()->online());
-    EXPECT_TRUE(runtime.models()->tasks()->stale());
+    EXPECT_FALSE(runtime.models()->tasks()->stale());
 }
 TEST_F(DesktopRuntimeTest, SwitchingServerDropsOldIdsAndPreservesUnknownWithoutReplay)
 {
@@ -272,10 +304,10 @@ TEST_F(DesktopRuntimeTest, SwitchingServerDropsOldIdsAndPreservesUnknownWithoutR
     msa::infra::JsonClientPreferences::save(config.clientSettingsPath, preferences(first.m_server.serverPort()));
     msa::desktop::DesktopRuntime runtime{config};
     runtime.start();
-    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online() && runtime.models()->chats()->count() == 1; }));
+    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online() && runtime.models()->chats()->count() == 1 && runtime.models()->tasks()->count() == 1; }));
     ASSERT_TRUE(runtime.models()->selectChat("1"));
     first.m_holdWrite = true;
-    ASSERT_TRUE(runtime.models()->setTaskDone("1", true));
+    ASSERT_TRUE(runtime.models()->sendMessage("Проверка неизвестного результата", ""));
     ASSERT_TRUE(waitFor([&first] { return first.m_held.has_value(); }));
     ASSERT_TRUE(
         runtime.state()->savePreferences("127.0.0.1", QString::number(second.m_server.serverPort()), kToken, false));
@@ -285,7 +317,7 @@ TEST_F(DesktopRuntimeTest, SwitchingServerDropsOldIdsAndPreservesUnknownWithoutR
     EXPECT_TRUE(runtime.models()->selectedChatIdentifier().isEmpty());
     EXPECT_EQ(runtime.models()->tasks()->count(), 0);
     EXPECT_EQ(runtime.models()->errorEffect(), "unknown");
-    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online(); }));
+    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online() && runtime.models()->tasks()->count() == 1; }));
     const auto* tasks = runtime.models()->tasks();
     EXPECT_EQ(tasks->data(tasks->index(0), tasks->roleNames().key("title")).toString(),
               QString::fromUtf8("Новый сервер"));
@@ -310,7 +342,7 @@ TEST_F(DesktopRuntimeTest, ExhaustedCycleWaitsForManualReconnectAndStopCancelsRe
     settle();
     EXPECT_EQ(server.m_reads, 0);
     runtime.models()->reconnect();
-    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online(); }));
+    ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->online() && runtime.models()->tasks()->count() == 1; }));
     server.m_server.close();
     ASSERT_TRUE(waitFor([&runtime] { return !runtime.models()->online(); }));
     runtime.stop();
@@ -395,8 +427,9 @@ TEST_F(DesktopRuntimeTest, WindowCreatesTaskThroughRealServerProcessAndRetainsDa
     ASSERT_TRUE(process.waitForFinished(kStopMilliseconds));
     ASSERT_TRUE(waitFor([&runtime] { return runtime.models()->connectionState() == "Exhausted"; }));
     EXPECT_EQ(runtime.models()->tasks()->count(), 1);
-    EXPECT_TRUE(runtime.models()->tasks()->stale());
-    EXPECT_FALSE(runtime.models()->setTaskDone("1", true));
+    EXPECT_FALSE(runtime.models()->tasks()->stale());
+    EXPECT_TRUE(runtime.models()->setTaskDone("1", true));
+    EXPECT_TRUE(runtime.models()->tasks()->rowByIdentifier("1")["done"].toBool());
     EXPECT_TRUE(window->isVisible());
     runtime.stop();
     window->close();

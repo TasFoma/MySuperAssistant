@@ -14,6 +14,7 @@ add_executable(msa_core_tests
     src/NavigationPersistenceTest.cpp
     src/NavigationServiceTest.cpp
     src/CalendarServiceTest.cpp
+    src/RecurringCalendarTest.cpp
     src/ChatServiceTest.cpp
     src/CommandParserTest.cpp
     src/ConversationServiceTest.cpp
