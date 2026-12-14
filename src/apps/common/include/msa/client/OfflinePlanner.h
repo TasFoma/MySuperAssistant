@@ -21,8 +21,8 @@ class OfflinePlanner final : public QObject
     Q_OBJECT
 public:
     /// @brief Системная доставка включается runtime; тесты могут передать управляемый адаптер.
-    OfflinePlanner(ui::ClientModels& models, QString path, QObject* parent = nullptr,
-        bool systemDelivery = false, core::ReminderScheduler* scheduler = nullptr);
+    OfflinePlanner(ui::ClientModels& models, QString path, QObject* parent = nullptr, bool systemDelivery = false,
+                   core::ReminderScheduler* scheduler = nullptr);
     /// @brief Открывает постоянную копию выбранного сервера или ещё не привязанные данные.
     void configure(const core::ClientPreferences& preferences);
     [[nodiscard]] bool available() const;
@@ -41,10 +41,15 @@ signals:
     void syncRequested(); ///< @brief Новое местное действие требует доставки серверу.
 private:
     void publish();
+    void publishChange();
     void act(const core::ClientAction& action);
     void migrate();
     void read(const core::ClientReadRequest& request);
     void poll();
+private slots:
+    void onConflictRequested(const QString& uuid, bool keepLocal);
+    void onReminderDeviceRequested(qlonglong identifier, bool enabled);
+
 private:
     ui::ClientModels& m_models;
     QString m_path;
@@ -62,4 +67,4 @@ private:
     QString m_day;
     QString m_scheduleError;
 };
-}
+} // namespace msa::client

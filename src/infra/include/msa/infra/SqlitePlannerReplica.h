@@ -96,6 +96,5 @@ private:
     core::EventService m_eventService;
     core::HabitService m_habitService;
     core::ReminderService m_reminderService;
-    core::CalendarService m_calendar;
 };
 }

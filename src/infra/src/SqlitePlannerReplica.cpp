@@ -53,7 +53,7 @@ std::vector<SqliteMigration> localPlannerMigrations()
 SqlitePlannerReplica::SqlitePlannerReplica(SqliteDatabase& database, const core::Clock& clock, bool server, std::string timeZone) :
     m_database{database}, m_clock{clock}, m_server{server}, m_zone{std::move(timeZone)}, m_tasks{database}, m_events{database}, m_habits{database},
     m_reminders{database}, m_taskService{clock, m_tasks}, m_eventService{m_events}, m_habitService{clock, m_habits},
-    m_reminderService{clock, m_reminders}, m_calendar{m_events}
+    m_reminderService{clock, m_reminders}
 {
 }
 qlonglong SqlitePlannerReplica::advance()
